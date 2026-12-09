@@ -52,6 +52,104 @@ modelos:
     # Sin los deltas, cambios relativos y tendencias de las fechas que dependen del calendario (pipeline/features.py)
     sacar_derivadas_de_fechas: true
 
+  # Pruebas del 8-dic (noche), sobre el modelo principal, con los mismos hiperparámetros. Criterio fijado antes de
+  # correr (experimentos/backtest.py, 201909 + 201910, proporción fija, contra 556,4 M del principal): se adopta si
+  # gana por más de 6 M y el mes entra en 900 s; si gana por más de 6 M pero no entra, se evalúa recortar tiempo
+  # (por ejemplo, CONTINUA por árbol). Ninguna está en las estrategias.
+  # Comportamiento contra el propio pasado: productos sin tener y cerrados, dinero que entra y sale, meses desde el máximo
+  ponderado_comportamiento:
+    nombre: Ponderado con comportamiento
+    meses_atras_desde: 5
+    meses_atras_hasta: 3
+    comportamiento: true
+    hiperparametros: experimentos/resultados/optimizacion_ponderado.json
+    clase: clase_extendida
+    muestra_continua: 0.10
+    semillas: 10
+    hilos: 8
+    sacar_features_vacias: true
+    excluir_meses_con_criticas_anuladas: true
+    historia_curada: true
+    sacar_derivadas_de_fechas: true
+  # Ventana de 4 meses (m-6 a m-3)
+  ponderado_4_meses:
+    nombre: Ponderado con 4 meses
+    meses_atras_desde: 6
+    meses_atras_hasta: 3
+    hiperparametros: experimentos/resultados/optimizacion_ponderado.json
+    clase: clase_extendida
+    muestra_continua: 0.10
+    semillas: 10
+    hilos: 8
+    sacar_features_vacias: true
+    excluir_meses_con_criticas_anuladas: true
+    historia_curada: true
+    sacar_derivadas_de_fechas: true
+  # Ventana de 6 meses (m-8 a m-3)
+  ponderado_6_meses:
+    nombre: Ponderado con 6 meses
+    meses_atras_desde: 8
+    meses_atras_hasta: 3
+    hiperparametros: experimentos/resultados/optimizacion_ponderado.json
+    clase: clase_extendida
+    muestra_continua: 0.10
+    semillas: 10
+    hilos: 8
+    sacar_features_vacias: true
+    excluir_meses_con_criticas_anuladas: true
+    historia_curada: true
+    sacar_derivadas_de_fechas: true
+  # 5 meses salteando los meses rotos: además de las críticas, los meses con más de 5 variables anuladas (en 2019,
+  # 201905 y 201910; en 2020, 202002 y 202006)
+  ponderado_5_meses_sin_rotos:
+    nombre: Ponderado con 5 meses sin meses rotos
+    meses_atras_desde: 7
+    meses_atras_hasta: 3
+    excluir_meses_con_mas_anuladas: 5
+    hiperparametros: experimentos/resultados/optimizacion_ponderado.json
+    clase: clase_extendida
+    muestra_continua: 0.10
+    semillas: 10
+    hilos: 8
+    sacar_features_vacias: true
+    excluir_meses_con_criticas_anuladas: true
+    historia_curada: true
+    sacar_derivadas_de_fechas: true
+  # 6 meses con peso por mes: de 0,5 el más viejo a 1 el más reciente, en línea recta
+  ponderado_6_meses_pesos:
+    nombre: Ponderado con 6 meses y peso por mes
+    meses_atras_desde: 8
+    meses_atras_hasta: 3
+    peso_mes_mas_viejo: 0.5
+    hiperparametros: experimentos/resultados/optimizacion_ponderado.json
+    clase: clase_extendida
+    muestra_continua: 0.10
+    semillas: 10
+    hilos: 8
+    sacar_features_vacias: true
+    excluir_meses_con_criticas_anuladas: true
+    historia_curada: true
+    sacar_derivadas_de_fechas: true
+
+  # Prueba del 8-dic: el campeón con la historia curada de todas las variables (salvo fechas del calendario, edad y
+  # antigüedad), no solo de las 22 de la lista: unas 750 features más. Mismos hiperparámetros, elegidos sin ella.
+  # Criterio fijado antes de correr (experimentos/backtest.py, 201909 + 201910, proporción fija, contra el campeón:
+  # 556,4 M): si gana por más de 6 M, candidato a campeón; entre -6 y +6 M, estrategia alternativa para seguir en
+  # 2020 si entra en el tiempo del mes; si pierde más de 6 M, se descarta. No está en las estrategias
+  ponderado_historia_completa:
+    nombre: Ponderado con historia de todas las variables
+    hiperparametros: experimentos/resultados/optimizacion_ponderado.json
+    clase: clase_extendida
+    meses_atras_desde: 5
+    meses_atras_hasta: 3
+    muestra_continua: 0.10
+    semillas: 10
+    hilos: 8
+    sacar_features_vacias: true
+    excluir_meses_con_criticas_anuladas: true
+    historia_curada: todas
+    sacar_derivadas_de_fechas: true
+
   # Prueba del 5-dic: el campeón con ventana de 5 meses (m-7 a m-3) en lugar de 3, con los mismos hiperparámetros.
   # Features Históricos ganó con una ventana que crece, pero contra una ventana fija vieja; sacar meses viejos casi
   # no cambió en la Primera. Entra si en 201909 + 201910 le gana al campeón por más de 6 M (experimentos/backtest.py).

@@ -1,11 +1,17 @@
-"""Procesa un mes de punta a punta: python correr_mes.py input/<yyyymm>.csv
+"""Procesa un mes de punta a punta: python correr_mes.py input/<yyyymm>.csv [--forzar "<motivo>"]
 
 Etapas: ingesta; validación de datos; clases; features; entrenamiento, scoring y calibración de cada modelo;
 segundas etapas que reordenan el score de un modelo; decisión de envíos; desempeño real de m-2, cuyas bajas ya se conocen; métricas; y dashboard. Mide el tiempo de cada etapa.
 Si todas las etapas hasta las métricas terminan, anota el mes en datos/meses_procesados.csv; si una falla, frena y
 el mes se puede volver a correr. El dashboard va después de anotar el mes: si falla, la salida ya está lista.
 Antes de empezar avisa si hay otros procesos usando CPU.
+Con --forzar, un mes que la validación frenaría por los clientes (archivo que parece incompleto) sigue igual, y el
+control y el motivo quedan en datos/meses_forzados.csv, en el log y en el dashboard. Usarlo solo después de revisar
+el archivo.
+Después de anotar el mes mide el drift contra los meses de entrenamiento del campeón (pipeline/drift.py), que solo
+informa.
 """
+import argparse
 import csv
 import os
 import sys
@@ -14,15 +20,16 @@ from datetime import datetime
 
 from pipeline.dashboard import armar_dashboard
 from pipeline.decision import decidir
+from pipeline.drift import medir_drift_contra_entrenamiento
 from pipeline.desempeno import estabilidad_del_score, medir
-from pipeline.entrenamiento import entrenar, leer_config
+from pipeline.entrenamiento import entrenar, leer_config, opciones_para_modelos
 from pipeline.features import calcular_features, features_vacias
 from pipeline.ingesta import MESES_PROCESADOS, ingestar
 from pipeline.reporte import agregar_metricas
 from pipeline.scoring import mes_conocido, puntuar
 from pipeline.segunda_etapa import aplicar_segunda_etapa
 from pipeline.target import calcular_clases
-from pipeline.validacion_datos import validar
+from pipeline.validacion_datos import anotar_forzado, validar
 
 LIMITE_SEGUNDOS = 15 * 60
 # Carga del último minuto a partir de la cual se avisa: con la VM libre está cerca de 0
@@ -73,17 +80,24 @@ def anotar_procesado(mes, sha256, segundos):
         escritor.writerow([mes, sha256, datetime.now().isoformat(timespec="seconds"), segundos])
 
 
-def correr_mes(ruta_csv):
+def correr_mes(ruta_csv, forzar=None):
     avisar_si_hay_carga()
     config = leer_config()
     reloj = Cronometro()
 
     ingesta = reloj.medir("ingesta", ingestar, ruta_csv)
     mes = ingesta["foto_mes"]
-    validacion = reloj.medir("validacion", validar, mes)
+    validacion = reloj.medir("validacion", validar, mes, forzar=forzar)
+    forzado = validacion["forzado"]
+    if forzado:
+        print(f"ATENCIÓN: {mes} se procesa forzado. Control: {forzado['control']}. Motivo: {forzar}", flush=True)
+    elif forzar:
+        print("--forzar no hizo falta: la validación pasó sin frenar. No queda registrado como forzado", flush=True)
     reloj.medir("clases", calcular_clases)
-    # Las features del mes y del mes conocido (m-2), que se usa para calibrar
-    features = reloj.medir("features", calcular_features, [mes, mes_conocido(mes)])
+    # Las features del mes y del mes conocido (m-2), que se usa para calibrar, con las opciones que pidan los modelos
+    modelos = sorted({e["modelo"] for e in config["estrategias"].values()})
+    features = reloj.medir("features", lambda: calcular_features([mes, mes_conocido(mes)],
+                                                                 **opciones_para_modelos(config, modelos)))
     # Features en NULL para todos los clientes, por una variable anulada o faltante en m, m-1 o m-2.
     # Las del mes se sacan del entrenamiento en los modelos con sacar_features_vacias.
     # Las del mes conocido solo se informan: afectan la calibración, no los envíos.
@@ -93,7 +107,6 @@ def correr_mes(ruta_csv):
     criticas = [v for v in config.get("variables_criticas", []) if v in validacion["anuladas"]]
 
     predicciones = {}
-    modelos = sorted({e["modelo"] for e in config["estrategias"].values()})
     for modelo in [m for m in modelos if "segunda_etapa_de" not in config["modelos"][m]]:
         sacar = vacias if config["modelos"][modelo].get("sacar_features_vacias") else []
         reloj.medir(f"entrenamiento_{modelo}", entrenar, mes, modelo, config, sacar)
@@ -120,11 +133,22 @@ def correr_mes(ruta_csv):
                         (mes, None, "variables_criticas_anuladas", len(criticas)),
                         (mes, None, "variables_con_aviso", len(validacion["avisos"])),
                         (mes, None, "features_vacias", len(vacias)),
-                        (mes, None, "features_vacias_mes_conocido", len(vacias_conocido))]
+                        (mes, None, "features_vacias_mes_conocido", len(vacias_conocido)),
+                        (mes, None, "forzado", int(bool(forzado)))]
                      + [(mes, estrategia, "envios", int(n)) for estrategia, n in envios.items()]
                      + estabilidad + medidas)
     # El mes se anota antes del dashboard: si el dashboard falla, la salida ya está lista y no hay que reprocesar
     anotar_procesado(mes, ingesta["sha256"], total)
+    if forzado:
+        anotar_forzado(mes, forzado["control"], forzar)
+    # Solo informa: si falla, el mes ya está procesado
+    try:
+        ventana, fuertes = medir_drift_contra_entrenamiento(mes, config)
+        agregar_metricas(mes, [(mes, None, "variables_drift_entrenamiento", fuertes)])
+        print(f"Drift contra el entrenamiento ({ventana}): {fuertes} variables con PSI mayor a 0,25", flush=True)
+    except Exception as error:
+        print(f"No se pudo medir el drift contra el entrenamiento: {error!r}. Para medirlo: "
+              f"python -m pipeline.drift {mes}", flush=True)
     try:
         armar_dashboard()
     except Exception as error:
@@ -149,6 +173,11 @@ def correr_mes(ruta_csv):
 
 
 if __name__ == "__main__":
-    if len(sys.argv) != 2:
-        sys.exit("Uso: python correr_mes.py input/<yyyymm>.csv")
-    correr_mes(sys.argv[1])
+    lector = argparse.ArgumentParser(description="Procesa un mes de punta a punta")
+    lector.add_argument("archivo", help="input/<yyyymm>.csv")
+    lector.add_argument("--forzar", metavar="MOTIVO",
+                        help="sigue aunque la validación frene por los clientes; el motivo queda registrado")
+    argumentos = lector.parse_args()
+    if argumentos.forzar is not None and not argumentos.forzar.strip():
+        sys.exit("--forzar necesita un motivo")
+    correr_mes(argumentos.archivo, argumentos.forzar)

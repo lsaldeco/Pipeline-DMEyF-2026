@@ -8,7 +8,8 @@ Se arma de cero en cada corrida con todo lo que se guardó de los meses procesad
 - datos/historia/<mes>.parquet: la distribución de las variables del mapa de drift, mes por mes, y las variables de
   los perfiles y la rentabilidad anual de los contactados;
 - datos/decisiones/<mes>.parquet: a quiénes contacta la estrategia campeona.
-Además escribe reportes/resumen_<mes>.txt con el resumen de 3 frases del último mes, para pegar en un mail.
+Además escribe reportes/resumen_<mes>.txt con el resumen de 3 frases del último mes (recomendación, desempeño y
+avisos), para pegar en un mail.
 Este módulo junta esos datos en un único bloque, calcula el diagnóstico de cada mes y los inserta en la
 plantilla pipeline/plantilla_dashboard.html, junto con plotly.js y las fuentes de pipeline/fuentes/, para que el
 archivo abra sin conexión. Los gráficos y los textos de cada vista los arma la plantilla.
@@ -34,7 +35,7 @@ from pipeline.ganancia import COSTO_ESTIMULO, GANANCIA_ACIERTO
 from pipeline.ingesta import mes_anterior
 from pipeline.reporte import CURVAS, METRICAS
 from pipeline.scoring import leer_clase
-from pipeline.validacion_datos import CARPETA_CALIDAD, CARPETA_HISTORIA, guardar
+from pipeline.validacion_datos import CARPETA_CALIDAD, CARPETA_HISTORIA, guardar, leer_forzados
 
 DASHBOARD = Path("reportes/dashboard.html")
 CARPETA_REPORTES = Path("reportes")
@@ -101,21 +102,59 @@ def anuladas_del_mes(calidad, criticas):
     return sorted(filas, key=lambda f: (not f[2], -(f[1] or -1)))
 
 
-def diagnostico(segundos, criticas_anuladas, permanencia, psi_score):
-    """Clase y texto del diagnóstico del mes."""
-    if segundos is not None and segundos > LIMITE_SEGUNDOS:
-        return "intervenir", f"El mes tardó {int(segundos // 60)} minutos, más que el límite de 15."
+def tardo_demasiado(segundos):
+    return segundos is not None and segundos > LIMITE_SEGUNDOS
+
+
+def motivo_de_tiempo(segundos):
+    return f"el mes tardó {int(segundos // 60)} minutos, más que el límite de 15"
+
+
+def motivo_forzado(forzado):
+    return f"se procesó forzado ({forzado[0]}; motivo: {forzado[1]})"
+
+
+def motivos_del_score(permanencia, psi_score):
+    """Avisos por los clientes que siguen y por el cambio del score, comunes al diagnóstico y al resumen."""
     motivos = []
-    if criticas_anuladas:
-        motivos.append(f"{len(criticas_anuladas)} variables críticas llegaron en cero o faltaron")
     if permanencia is not None and permanencia < PERMANENCIA_QUE_AVISA:
         motivos.append(f"siguen solo el {100 * permanencia:.1f}% de los clientes".replace(".", ","))
     if psi_score is not None and psi_score > PSI_SCORE_QUE_AVISA:
         motivos.append("la distribución del score cambió más de lo habitual")
+    return motivos
+
+
+def enumerar(partes):
+    return partes[0] if len(partes) == 1 else ", ".join(partes[:-1]) + " y " + partes[-1]
+
+
+def con_mayuscula(texto):
+    return texto[0].upper() + texto[1:]
+
+
+def diagnostico(segundos, criticas_anuladas, permanencia, psi_score, forzado=None):
+    """Clase y texto del diagnóstico del mes. forzado: (control, motivo) si se procesó con --forzar."""
+    if tardo_demasiado(segundos):
+        return "intervenir", con_mayuscula(motivo_de_tiempo(segundos)) + "."
+    motivos = [motivo_forzado(forzado)] if forzado else []
+    if criticas_anuladas:
+        motivos.append(f"{len(criticas_anuladas)} variables críticas llegaron en cero o faltaron")
+    motivos += motivos_del_score(permanencia, psi_score)
     if motivos:
-        texto = " y ".join(motivos) + ". Controlar la ganancia del mes cuando se mida."
-        return "revisar", texto[0].upper() + texto[1:]
+        return "revisar", con_mayuscula(" y ".join(motivos)) + ". Controlar la ganancia del mes cuando se mida."
     return "normal", "Los datos llegaron completos y el score se mantuvo estable."
+
+
+def avisos(segundos, anuladas, permanencia, psi_score, forzado=None):
+    """Frase de avisos del resumen: todas las variables en cero o faltantes, no solo las críticas."""
+    motivos = [motivo_de_tiempo(segundos)] if tardo_demasiado(segundos) else []
+    if forzado:
+        motivos.append(motivo_forzado(forzado))
+    if anuladas:
+        motivos.append("1 variable llegó en cero o faltó" if len(anuladas) == 1
+                       else f"{len(anuladas)} variables llegaron en cero o faltaron")
+    motivos += motivos_del_score(permanencia, psi_score)
+    return "Avisos: " + (con_mayuscula(enumerar(motivos)) + "." if motivos else "ninguno.")
 
 
 def importancia(modelo, mes):
@@ -135,17 +174,20 @@ def importancia(modelo, mes):
     return [[v, round(float(p), 2)] for v, p in por_variable.sort_values(ascending=False).items()]
 
 
-def matriz_de_drift(procesados, criticas):
-    """PSI contra el mes anterior de las variables críticas y de las que más cambiaron, en los meses procesados."""
+def matriz_de_drift(procesados, criticas, columna="psi"):
+    """PSI de las variables críticas y de las que más cambiaron, en los meses procesados. columna: psi (contra el mes
+    anterior) o psi_entrenamiento (contra los meses de entrenamiento del campeón; vacío en los meses procesados antes
+    de que existiera)."""
     columnas = {}
     for mes in procesados:
         calidad = leer_calidad(mes)
         if calidad is not None:
-            columnas[mes] = calidad.set_index("variable")["psi"].where(calidad.set_index("variable")["accion"] != "anular", -1)
+            psi = calidad[columna] if columna in calidad else pd.Series(np.nan, index=calidad.index)
+            columnas[mes] = pd.Series(psi.to_numpy(), index=calidad["variable"]).where(calidad["accion"].to_numpy() != "anular", -1)
     if not columnas:
         return {"variables": [], "valores": []}
     tabla = pd.DataFrame(columnas)
-    otras = tabla.drop(index=[v for v in criticas if v in tabla.index]).max(axis=1).sort_values(ascending=False)
+    otras = tabla.drop(index=[v for v in criticas if v in tabla.index]).max(axis=1).dropna().sort_values(ascending=False)
     variables = [v for v in criticas if v in tabla.index] + list(otras.head(VARIABLES_DE_DRIFT).index)
     valores = tabla.reindex(variables).reindex(columns=procesados)
     # -1 marca una variable anulada ese mes; NaN, un mes sin dato
@@ -222,6 +264,18 @@ def asignar_perfiles(datos, ajustes):
         ["sueldo", "endeudados", "activos"], "casi_no_usan"), index=datos.index)
 
 
+def describir_perfiles(ajustes):
+    """Cómo se arma cada grupo, en palabras, con los cortes de config.yaml (perfiles)."""
+    activos, endeudados = ajustes["movimientos_activos"], ajustes["movimientos_endeudados"]
+    return {
+        "sueldo": "Tienen el sueldo acreditado en el banco.",
+        "activos": f"No cobran el sueldo acá y hicieron {activos} movimientos o más en tres meses.",
+        "endeudados": (f"No cobran el sueldo acá, tienen la cuenta en rojo, hicieron {endeudados} movimientos o menos "
+                       "en tres meses y no consumen con la Visa."),
+        "casi_no_usan": f"Los demás: sin sueldo acá y con menos de {activos} movimientos en tres meses.",
+    }
+
+
 def con_variables_de_perfil(datos):
     """Falso si el mes trae anulada alguna variable de las reglas: ese mes no se asignan perfiles."""
     return datos is not None and not any(datos[v].isna().all() for v in VARIABLES_DE_PERFIL)
@@ -295,31 +349,22 @@ def en_miles(valor):
 
 
 def resumen(meses, i, campeona):
-    """Tres frases del mes i: la campaña, el último mes medido hasta ese momento y el diagnóstico de los datos."""
+    """Tres frases del mes i: la recomendación, el último mes medido hasta ese momento y los avisos de los datos."""
     m = meses[i]
-    nombre_mes = NOMBRES_DE_MES[m["mes"] % 100 - 1]
     frases = []
     if m["envios"] is not None and m["clientes"]:
         porcentaje = f"{100 * m['envios'] / m['clientes']:.1f}".replace(".", ",")
-        frase = (f"En {nombre_mes} se contacta a {en_miles(m['envios'])} clientes ({porcentaje}% del total), "
-                 f"con un costo de {en_millones(m['costo'])}")
-        c = m.get("contactados") or {}
-        if c.get("rentabilidad_total") is not None:
-            frase += f"; en el último año le dejaron al banco {en_millones(c['rentabilidad_total'])}"
-            if c["mes_rentabilidad"] != m["mes"]:
-                frase += (f" (dato de {NOMBRES_DE_MES[c['mes_rentabilidad'] % 100 - 1]}, porque {nombre_mes} llegó sin "
-                          "ese dato: ver Avisos)")
-        frases.append(frase + ".")
+        frases.append(f"Recomendación del mes: Contactar a {en_miles(m['envios'])} clientes ({porcentaje}% del total).")
     medidos = [x for x in meses[: i + 1] if x.get("medido") and x["medido"]["medido_en"] <= m["mes"]]
     if medidos:
         u, r = medidos[-1], medidos[-1]["medido"]
-        posibles = "" if r["alcanzable"] is None else f", de {en_millones(r['alcanzable'])} posibles con el mejor corte"
-        frases.append(f"{NOMBRES_DE_MES[u['mes'] % 100 - 1].capitalize()}, el último mes medido, dejó "
-                      f"{en_millones(r['ganancia'][campeona])} de ganancia{posibles}; se acertaron "
-                      f"{en_miles(r['aciertos'])} de sus {en_miles(r['bajas'])} bajas.")
+        posibles = "" if r["alcanzable"] is None else f" de {en_millones(r['alcanzable'])} posibles"
+        frases.append(f"Actualización del desempeño: {en_millones(r['ganancia'][campeona])} de ganancia para "
+                      f"{NOMBRES_DE_MES[u['mes'] % 100 - 1]}{posibles}. Se acertaron {en_miles(r['aciertos'])} de sus "
+                      f"{en_miles(r['bajas'])} bajas.")
     else:
-        frases.append("Todavía no hay meses medidos.")
-    frases.append(m["diagnostico"]["texto"])
+        frases.append("Actualización del desempeño: todavía no hay meses medidos.")
+    frases.append(m["avisos"])
     return frases
 
 
@@ -350,18 +395,20 @@ def describir_estrategias(config):
     return estrategias
 
 
-def datos_del_mes(tabla, mes, estrategias, criticas, curvas, perfiles=None):
+def datos_del_mes(tabla, mes, estrategias, criticas, curvas, perfiles=None, forzados=None):
     campeona = estrategias[0]
+    forzado = (forzados or {}).get(mes)
     segundos = valor(tabla, mes, "segundos_total")
     anuladas = anuladas_del_mes(leer_calidad(mes), criticas)
     permanencia = valor(tabla, mes, "permanencia")
     psi = {e["modelo"]: valor(tabla, mes, "psi_score", e["modelo"]) for e in estrategias}
-    clase, texto = diagnostico(segundos, [a for a in anuladas if a[2]], permanencia, psi[campeona["modelo"]])
+    clase, texto = diagnostico(segundos, [a for a in anuladas if a[2]], permanencia, psi[campeona["modelo"]], forzado)
     envios = valor(tabla, mes, "envios", campeona["clave"])
     datos = {
         "mes": mes, "clientes": valor(tabla, mes, "clientes"), "envios": envios,
         "costo": None if envios is None else envios * COSTO_ESTIMULO, "segundos": segundos, "permanencia": permanencia,
         "psi_score": psi, "anuladas": anuladas, "diagnostico": {"clase": clase, "texto": texto},
+        "avisos": avisos(segundos, anuladas, permanencia, psi[campeona["modelo"]], forzado),
         "importancia": importancia(campeona["modelo"], mes),
         "contactados": contactados(mes, campeona["clave"], perfiles) if perfiles else None,
     }
@@ -398,8 +445,10 @@ def armar_datos():
     procesados = sorted(int(m) for m in tabla.loc[tabla["metrica"] == "segundos_total", "mes"].unique())
     curvas = leer_curvas()
     drift = matriz_de_drift(procesados, criticas)
+    drift_entrenamiento = matriz_de_drift(procesados, criticas, "psi_entrenamiento")
     perfiles = config.get("perfiles")
-    meses = [datos_del_mes(tabla, m, estrategias, set(criticas), curvas, perfiles) for m in procesados]
+    forzados = leer_forzados()
+    meses = [datos_del_mes(tabla, m, estrategias, set(criticas), curvas, perfiles, forzados) for m in procesados]
     for i, m in enumerate(meses):
         m["resumen"] = resumen(meses, i, estrategias[0]["clave"])
     return {
@@ -407,8 +456,12 @@ def armar_datos():
         "ganancia_acierto": GANANCIA_ACIERTO, "costo_estimulo": COSTO_ESTIMULO,
         "regla": config["cambio_de_campeona"], "meses": meses,
         "drift": {"meses": procesados, **drift},
-        "distribuciones": distribuciones(procesados, drift["variables"]),
-        "perfiles": perfiles["textos"] if perfiles else {}, "nombres": leer_nombres_de_variables(),
+        "drift_entrenamiento": {"meses": procesados, **drift_entrenamiento},
+        # Las variables de los dos mapas, sin repetir, en el orden en que aparecen
+        "distribuciones": distribuciones(procesados, list(dict.fromkeys(drift["variables"] + drift_entrenamiento["variables"]))),
+        "perfiles": ({p: {**t, "descripcion": describir_perfiles(perfiles)[p]} for p, t in perfiles["textos"].items()}
+                     if perfiles else {}),
+        "nombres": leer_nombres_de_variables(),
     }
 
 

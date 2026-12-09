@@ -5,9 +5,14 @@ cada variable. Guarda el mes validado en datos/historia y las medidas de calidad
 Frena si el mes no es confiable. Si una variable viene entera en cero y eso no puede ser casualidad,
 la pasa a NULL. Si falta una variable del esquema, la trata igual: queda en NULL y el mes sigue.
 Si la distribución de una variable cambia más que lo habitual, avisa.
+Con un motivo para forzar (correr_mes.py --forzar), los controles de clientes que harían frenar quedan como aviso y
+el mes sigue; el control y el motivo se anotan en datos/meses_forzados.csv. Columnas y valores no numéricos frenan
+siempre: con eso el mes no se puede procesar.
 """
+import csv
 import os
 import sys
+from datetime import datetime
 from pathlib import Path
 
 import duckdb
@@ -19,6 +24,7 @@ from pipeline.ingesta import mes_anterior
 CARPETA_CRUDO = Path("datos/crudo")
 CARPETA_HISTORIA = Path("datos/historia")
 CARPETA_CALIDAD = Path("datos/calidad")
+MESES_FORZADOS = Path("datos/meses_forzados.csv")
 ESQUEMA = Path("pipeline/esquema.csv")
 CLAVE = ["numero_de_cliente", "foto_mes"]
 
@@ -85,8 +91,9 @@ def convertir_a_numeros(con, ruta_crudo, variables, faltan):
     con.execute(f"CREATE OR REPLACE TABLE mes AS SELECT {claves}, {valores} FROM {origen}")
 
 
-def controlar_clientes(datos, anterior):
-    """Compara los clientes con los del mes anterior. Frena si el archivo parece incompleto."""
+def controlar_clientes(datos, anterior, forzar=None):
+    """Compara los clientes con los del mes anterior. Frena si el archivo parece incompleto, salvo que se fuerce:
+    en ese caso el problema queda en resumen["forzado"] y el mes sigue."""
     sigue = anterior["numero_de_cliente"].isin(datos["numero_de_cliente"])
     actividad = anterior[VARIABLE_DE_ACTIVIDAD]
     activos = actividad >= actividad.median() if actividad.notna().any() else None
@@ -96,14 +103,37 @@ def controlar_clientes(datos, anterior):
     resumen = {"permanencia": sigue.mean(),
                "permanencia_activos": sigue[activos].mean() if activos is not None else None,
                "concentracion": (~sigue).groupby(decil).sum().max() / no_siguen if no_siguen else 0.0}
+    problemas = []
     if resumen["permanencia_activos"] is not None and resumen["permanencia_activos"] < PERMANENCIA_ACTIVOS_MINIMA:
-        raise ErrorDeValidacion(f"Solo sigue el {resumen['permanencia_activos']:.2%} de los clientes activos: "
-                                "el archivo puede estar incompleto")
+        problemas.append(f"Solo sigue el {resumen['permanencia_activos']:.2%} de los clientes activos")
     if resumen["concentracion"] > CONCENTRACION_MAXIMA:
-        raise ErrorDeValidacion(f"El {resumen['concentracion']:.0%} de los que no siguen está en un mismo rango "
-                                "de números de cliente: el archivo puede estar incompleto")
+        problemas.append(f"El {resumen['concentracion']:.0%} de los que no siguen está en un mismo rango "
+                         "de números de cliente")
+    if problemas and not forzar:
+        raise ErrorDeValidacion("; ".join(problemas) + ": el archivo puede estar incompleto. Si se revisó y el mes "
+                                'está bien: python correr_mes.py <archivo> --forzar "<motivo>"')
+    resumen["forzado"] = "; ".join(problemas) or None
     resumen["aviso"] = resumen["permanencia"] < PERMANENCIA_QUE_AVISA
     return resumen
+
+
+def anotar_forzado(mes, control, motivo):
+    """Deja registro de un mes procesado a pesar de un control que lo habría frenado."""
+    nuevo = not MESES_FORZADOS.exists()
+    MESES_FORZADOS.parent.mkdir(parents=True, exist_ok=True)
+    with open(MESES_FORZADOS, "a", newline="", encoding="utf-8") as archivo:
+        escritor = csv.writer(archivo)
+        if nuevo:
+            escritor.writerow(["foto_mes", "fecha", "control", "motivo"])
+        escritor.writerow([mes, datetime.now().isoformat(timespec="seconds"), control, motivo])
+
+
+def leer_forzados():
+    """{mes: (control, motivo)} de los meses procesados con --forzar; el último registro de cada mes."""
+    if not MESES_FORZADOS.exists():
+        return {}
+    tabla = pd.read_csv(MESES_FORZADOS)
+    return {int(f["foto_mes"]): (f["control"], f["motivo"]) for _, f in tabla.iterrows()}
 
 
 def medir_calidad(datos, variables):
@@ -202,7 +232,7 @@ def guardar_historia(con, variables, anuladas, destino):
 
 
 def validar(mes, carpeta_crudo=CARPETA_CRUDO, carpeta_historia=CARPETA_HISTORIA,
-            carpeta_calidad=CARPETA_CALIDAD, ruta_esquema=ESQUEMA):
+            carpeta_calidad=CARPETA_CALIDAD, ruta_esquema=ESQUEMA, forzar=None):
     ruta_crudo = carpeta_crudo / f"{mes}.parquet"
     if not ruta_crudo.exists():
         raise ErrorDeValidacion(f"No existe {ruta_crudo}: falta la ingesta")
@@ -217,7 +247,7 @@ def validar(mes, carpeta_crudo=CARPETA_CRUDO, carpeta_historia=CARPETA_HISTORIA,
         clientes = None
         if ruta_anterior.exists():
             anterior = leer_parquet(con, ruta_anterior, f"numero_de_cliente, {VARIABLE_DE_ACTIVIDAD}")
-            clientes = controlar_clientes(datos, anterior)
+            clientes = controlar_clientes(datos, anterior, forzar)
 
         previa = leer_calidad_previa(mes, carpeta_calidad)
         calidad = medir_calidad(datos, variables)
@@ -230,8 +260,9 @@ def validar(mes, carpeta_crudo=CARPETA_CRUDO, carpeta_historia=CARPETA_HISTORIA,
         guardar_historia(con, variables, anuladas, carpeta_historia / f"{mes}.parquet")
         guardar(lambda ruta: decidida.to_csv(ruta, index=False), carpeta_calidad / f"{mes}.csv")
 
+    forzado = (clientes or {}).get("forzado")
     return {"foto_mes": mes, "columnas_que_sobran": sobran, "faltantes": faltan, "clientes": clientes,
-            "anuladas": anuladas,
+            "anuladas": anuladas, "forzado": {"control": forzado, "motivo": forzar} if forzado else None,
             "avisos": decidida.loc[decidida["accion"] == "avisar", "variable"].tolist()}
 
 

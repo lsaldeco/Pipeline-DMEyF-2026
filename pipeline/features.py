@@ -6,7 +6,11 @@ atrás y la tendencia de los últimos 4 meses. Además, sumas de las tarjetas Vi
 Si el cliente faltó un mes, el lag de ese mes queda NULL.
 Para las variables de `historia_curada` de config.yaml suma además razones contra su historia: contra el promedio de
 los 3 meses anteriores, contra el máximo de los 4 anteriores y contra el promedio de toda su historia, y el máximo y el
-rango de los últimos 6 meses. Los modelos las usan solo si tienen `historia_curada: true`.
+rango de los últimos 6 meses. Los modelos las usan solo si tienen `historia_curada: true`. Con
+historia_completa=True (modelos con `historia_curada: todas`) las calcula para todas las variables, salvo las fechas
+del calendario, la edad y la antigüedad, que crecen solas.
+Con comportamiento=True (modelos con `comportamiento: true`) suma variables del comportamiento del cliente contra su
+propio pasado: productos que no tiene y productos que cerró, dinero que entra y que sale, y meses desde el máximo.
 features_vacias lista las que vienen en NULL para todos los clientes de un mes.
 """
 import sys
@@ -31,6 +35,23 @@ SUFIJOS_HISTORIA_CURADA = ("_razon_promedio3", "_razon_maximo4", "_razon_histori
 FECHAS_DEL_CALENDARIO = ["Visa_fechaalta", "Master_fechaalta", "Visa_Fvencimiento", "Master_Fvencimiento"]
 DERIVADAS_DE_FECHAS = tuple(f"{fecha}_{derivada}" for fecha in FECHAS_DEL_CALENDARIO
                             for derivada in ("delta1", "delta2", "relativo1", "relativo2", "tendencia4"))
+# Sin historia curada aunque se pida para todas: crecen solas, mes a mes
+SIN_HISTORIA_CURADA = FECHAS_DEL_CALENDARIO + ["cliente_edad", "cliente_antiguedad"]
+
+
+# Productos del cliente que cuentan para productos_sin_tener y productos_cerrados (cantidades del diccionario)
+PRODUCTOS = ["ccaja_ahorro", "ccuenta_corriente", "ctarjeta_visa", "ctarjeta_master", "cprestamos_personales",
+             "cprestamos_prendarios", "cprestamos_hipotecarios", "cplazo_fijo", "cinversion1", "cinversion2",
+             "cseguro_vida", "cseguro_auto", "cseguro_vivienda", "cseguro_accidentes_personales", "ccaja_seguridad",
+             "ccuenta_debitos_automaticos"]
+# Dinero que entra a las cuentas y que sale de ellas en el mes (montos del diccionario; sin cheques, que son raros)
+ENTRADAS = ["mpayroll", "mpayroll2", "mtransferencias_recibidas"]
+SALIDAS = ["mtransferencias_emitidas", "mextraccion_autoservicio", "mpagodeservicios", "mpagomiscuentas",
+           "mcuenta_debitos_automaticos", "mttarjeta_visa_debitos_automaticos", "mttarjeta_master_debitos_automaticos"]
+# Columnas de comportamiento: entrenamiento.py las saca de los modelos que no las usan
+COLUMNAS_COMPORTAMIENTO = ("productos_sin_tener", "productos_cerrados", "dinero_entra", "dinero_sale", "dinero_neto",
+                           "dinero_entra_razon_promedio3", "dinero_sale_razon_promedio3")
+SUFIJO_MESES_DESDE_MAXIMO = "_meses_desde_maximo6"
 
 
 def periodo(mes):
@@ -63,8 +84,11 @@ def sumar_tarjetas():
     return sumas
 
 
-def calcular_features(meses, carpeta_historia=CARPETA_HISTORIA, ruta_esquema=ESQUEMA):
-    """Devuelve un DataFrame con numero_de_cliente, foto_mes y las features de los meses pedidos."""
+def calcular_features(meses, carpeta_historia=CARPETA_HISTORIA, ruta_esquema=ESQUEMA, historia_completa=False,
+                      comportamiento=False):
+    """Devuelve un DataFrame con numero_de_cliente, foto_mes y las features de los meses pedidos.
+    historia_completa: historia curada de todas las variables, no solo las de la lista de config.yaml.
+    comportamiento: suma las variables de comportamiento_del_cliente."""
     variables = variables_base(ruta_esquema)
     desde = min(periodo(m) for m in meses) - MESES_DE_HISTORIA
     lista_meses = ", ".join(str(m) for m in meses)
@@ -113,10 +137,78 @@ def calcular_features(meses, carpeta_historia=CARPETA_HISTORIA, ruta_esquema=ESQ
     """
     with duckdb.connect() as con:
         features = con.execute(consulta).df()
-    curadas = historia_curada(meses, carpeta_historia)
-    if curadas is None:
-        return features
-    return features.merge(curadas, on=["numero_de_cliente", "foto_mes"], how="left")
+    con_historia = ([v for v in variables if v not in SIN_HISTORIA_CURADA] if historia_completa
+                    else variables_de_historia_curada())
+    curadas = historia_curada(meses, carpeta_historia, con_historia)
+    if curadas is not None:
+        features = features.merge(curadas, on=["numero_de_cliente", "foto_mes"], how="left")
+    if comportamiento:
+        features = features.merge(comportamiento_del_cliente(meses, carpeta_historia),
+                                  on=["numero_de_cliente", "foto_mes"], how="left")
+    return features
+
+
+def suma_de(componentes):
+    """Suma de los montos. NULL si el cliente no tiene ninguno o si alguno viene vacío para todo el mes (anulado):
+    tomarlo como cero daría un valor falso que el modelo no distinguiría de uno real."""
+    vacio = " OR ".join(vacia_en_el_mes(c) for c in componentes)
+    todos_nulos = " AND ".join(f'"{c}" IS NULL' for c in componentes)
+    suma = " + ".join(f'coalesce("{c}", 0)' for c in componentes)
+    return f"CASE WHEN {vacio} THEN NULL WHEN {todos_nulos} THEN NULL ELSE {suma} END"
+
+
+def comportamiento_del_cliente(meses, carpeta_historia=CARPETA_HISTORIA):
+    """Comportamiento del cliente contra su propio pasado:
+    - productos_sin_tener: cuántos de PRODUCTOS están en 0 (los NULL no cuentan);
+    - productos_cerrados: cuántos están en 0 y tuvieron valor en alguno de los 3 meses anteriores;
+    - dinero_entra y dinero_sale (ENTRADAS y SALIDAS), su diferencia y cada uno contra su promedio de 3 meses;
+    - <variable>_meses_desde_maximo6: hace cuántos meses tuvo su máximo de los últimos 6, para las variables de la
+      historia curada y el dinero que entra y sale."""
+    hasta = max(periodo(m) for m in meses)
+    desde = min(periodo(m) for m in meses) - 6
+    curadas = variables_de_historia_curada()
+    leidas = list(dict.fromkeys(PRODUCTOS + ENTRADAS + SALIDAS + curadas))
+    sin_tener = " + ".join(f'CASE WHEN "{p}" = 0 THEN 1 ELSE 0 END' for p in PRODUCTOS)
+    cerrados = " + ".join(f'CASE WHEN "{p}" = 0 AND max("{p}") OVER anteriores_3 > 0 THEN 1 ELSE 0 END' for p in PRODUCTOS)
+    con_maximo = curadas + ["dinero_entra", "dinero_sale"]
+    meses_desde_maximo = [f'periodo - arg_max(periodo, "{v}") OVER ultimos_6 AS "{v}{SUFIJO_MESES_DESDE_MAXIMO}"'
+                          for v in con_maximo]
+    columnas = list(COLUMNAS_COMPORTAMIENTO) + [f"{v}{SUFIJO_MESES_DESDE_MAXIMO}" for v in con_maximo]
+    consulta = f"""
+        WITH datos AS (
+            SELECT numero_de_cliente, foto_mes, (foto_mes // 100) * 12 + foto_mes % 100 AS periodo,
+                   {", ".join(f'"{v}"' for v in leidas)}
+            FROM read_parquet('{(carpeta_historia / "*.parquet").as_posix()}')
+            WHERE (foto_mes // 100) * 12 + foto_mes % 100 BETWEEN {desde} AND {hasta}
+        ),
+        del_mes AS (
+            SELECT numero_de_cliente, foto_mes, periodo, {", ".join(f'"{v}"' for v in curadas)},
+                   {sin_tener} AS productos_sin_tener,
+                   {cerrados} AS productos_cerrados,
+                   {suma_de(ENTRADAS)} AS dinero_entra,
+                   {suma_de(SALIDAS)} AS dinero_sale
+            FROM datos
+            WINDOW anteriores_3 AS (PARTITION BY numero_de_cliente ORDER BY periodo
+                                    RANGE BETWEEN 3 PRECEDING AND 1 PRECEDING)
+        ),
+        con_historia AS (
+            SELECT numero_de_cliente, foto_mes, productos_sin_tener, productos_cerrados, dinero_entra, dinero_sale,
+                   dinero_entra - dinero_sale AS dinero_neto,
+                   dinero_entra / nullif(avg(dinero_entra) OVER anteriores_3, 0) AS dinero_entra_razon_promedio3,
+                   dinero_sale / nullif(avg(dinero_sale) OVER anteriores_3, 0) AS dinero_sale_razon_promedio3,
+                   {", ".join(meses_desde_maximo)}
+            FROM del_mes
+            WINDOW anteriores_3 AS (PARTITION BY numero_de_cliente ORDER BY periodo
+                                    RANGE BETWEEN 3 PRECEDING AND 1 PRECEDING),
+                   ultimos_6 AS (PARTITION BY numero_de_cliente ORDER BY periodo
+                                 RANGE BETWEEN 5 PRECEDING AND CURRENT ROW)
+        )
+        SELECT numero_de_cliente, foto_mes, {", ".join(f'CAST("{c}" AS FLOAT) AS "{c}"' for c in columnas)}
+        FROM con_historia
+        WHERE foto_mes IN ({", ".join(str(m) for m in meses)})
+    """
+    with duckdb.connect() as con:
+        return con.execute(consulta).df()
 
 
 def variables_de_historia_curada(ruta_config=CONFIG):
@@ -126,11 +218,11 @@ def variables_de_historia_curada(ruta_config=CONFIG):
     return yaml.safe_load(ruta_config.read_text(encoding="utf-8")).get("historia_curada", [])
 
 
-def historia_curada(meses, carpeta_historia=CARPETA_HISTORIA):
+def historia_curada(meses, carpeta_historia=CARPETA_HISTORIA, variables=None):
     """Razones de cada variable de la historia curada contra su propia historia, y su máximo y rango de 6 meses.
     Usa toda la historia guardada (la razón contra la historia completa la necesita). Una razón con denominador 0 queda
-    NULL. None si config.yaml no define variables."""
-    variables = variables_de_historia_curada()
+    NULL. Sin `variables`, las de config.yaml. None si no hay variables."""
+    variables = variables_de_historia_curada() if variables is None else variables
     if not variables:
         return None
     hasta = max(periodo(m) for m in meses)

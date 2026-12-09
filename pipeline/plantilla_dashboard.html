@@ -107,14 +107,17 @@ td.n, th.n { text-align: right; }
     <div class="fila" id="fila-campana"></div>
   </section>
   <section class="franja">
-    <div class="rotulo">Quiénes son los contactados</div>
+    <div class="rotulo">Grupos de clientes que se dan de baja</div>
     <div class="conclusion" id="conclusion-perfiles"></div>
-    <div id="bloque-perfiles">
-      <div class="columnas">
-        <div><div class="cabecera-grafico"><h3>Grupos de clientes, en %</h3></div><div id="g-perfiles"></div></div>
-        <div class="lectura" id="lectura-perfiles"></div>
-      </div>
-      <div class="tabla"><table><thead><tr><th>Grupo</th><th class="n">Contactados</th><th class="n" id="th-rentabilidad"></th><th>Observación</th></tr></thead><tbody id="tabla-perfiles"></tbody></table></div>
+    <div class="columnas" id="bloque-perfiles">
+      <div><div class="cabecera-grafico"><h3>Por mes, en %</h3>
+          <div class="segmentos" data-grupo="poblacion-grupos"><button aria-pressed="true" data-valor="contactados">Contactados</button><button aria-pressed="false" data-valor="bajas">Se fueron</button></div>
+        </div>
+        <div id="g-perfiles"></div></div>
+      <div class="lectura" id="lectura-perfiles"></div>
+    </div>
+    <div id="tabla-bloque-perfiles">
+      <div class="tabla"><table><thead><tr><th>Grupo</th><th class="n" id="th-contactados"></th><th class="n" id="th-rentabilidad"></th><th>Observación</th></tr></thead><tbody id="tabla-perfiles"></tbody></table></div>
       <p class="nota">Evaluar cada caso según su situación de deudor.</p>
     </div>
   </section>
@@ -193,8 +196,9 @@ td.n, th.n { text-align: right; }
     <div class="tabla"><table><thead><tr><th>Variable</th><th>Tipo</th><th class="n">Cambio de distribución (PSI)</th></tr></thead><tbody id="tabla-anuladas"></tbody></table></div>
   </section>
   <section>
-    <div class="rotulo">Cambios de distribución</div>
-    <div class="conclusion">Cuánto cambió cada variable contra el mes anterior</div>
+    <div class="cabecera-grafico"><div class="rotulo">Cambios de distribución</div>
+      <div class="segmentos" data-grupo="referencia-drift"><button aria-pressed="true" data-valor="anterior">Contra el mes anterior</button><button aria-pressed="false" data-valor="entrenamiento">Contra el entrenamiento</button></div></div>
+    <div class="conclusion" id="conclusion-drift"></div>
     <div class="filtros"><label><input type="checkbox" id="drift-criticas"> Solo críticas</label></div>
     <div id="g-drift"></div>
     <p class="nota">Tocá una variable del mapa para ver abajo cómo cambió.</p>
@@ -231,7 +235,7 @@ const millones = v => "$ " + coma(v / 1e6) + " M";
 const suma = a => a.reduce((x, y) => x + y, 0);
 const sumarMeses = (mes, n) => { const p = Math.floor(mes / 100) * 12 + (mes % 100) - 1 + n; return Math.floor(p / 12) * 100 + (p % 12) + 1; };
 
-const estado = { i: MESES.length - 1, vista: "negocio", "metrica-resultado": "ganancia", "vista-diferencia": "mensual",
+const estado = { i: MESES.length - 1, vista: "negocio", "metrica-resultado": "ganancia", "vista-diferencia": "mensual", "poblacion-grupos": "contactados", "referencia-drift": "anterior",
   "metrica-modelo": "auc", alternativo: ALTERNATIVOS.length ? ALTERNATIVOS[0].clave : null, variable: null };
 const $ = id => document.getElementById(id);
 
@@ -276,7 +280,7 @@ function vistaNegocio() {
     const tasa = 100 * r.bajas / ultimo.clientes, envios = r.envios[ACTUAL.clave];
     const captura = 100 * r.aciertos / r.bajas, precision = 100 * r.aciertos / envios;
     $("rotulo-resultado").textContent = `Resultado de ${nombreMes(ultimo.mes).toLowerCase()} · último mes medido`;
-    $("conclusion-resultado").textContent = `${millones(g)} de ganancia, de ${millones(r.alcanzable)} posibles con el mejor corte.`;
+    $("conclusion-resultado").textContent = `${millones(g)} de ganancia.`;
     $("fila-resultado").innerHTML = `
       <div class="dato"><div class="v">${miles(r.aciertos)}</div><div class="t">bajas acertadas</div><div class="d">el ${Math.round(captura)}% de las ${miles(r.bajas)} del mes</div></div>
       <div class="dato"><div class="v">${coma(precision)}%</div><div class="t">de los contactados se fue</div><div class="d">del total de clientes, el ${coma(tasa, 2)}%</div></div>
@@ -288,31 +292,55 @@ function vistaNegocio() {
   vistaPerfiles(lista);
 }
 
-// Quiénes son los contactados: los perfiles del video a Miranda y cuánto le dejaron al banco en el último año
+// Grupos de clientes que se dan de baja: cómo se reparten, mes a mes, los contactados y los que se fueron
 const PERFILES = DATOS.perfiles || {}, ORDEN_PERFILES = Object.keys(PERFILES);
+const COLORES_GRUPOS = ["#2b65a6", "#2f9e8f", "#c0603f", "#8a6fb0"];   // en el orden de config.yaml
+const conteoContactados = m => m.contactados && !m.contactados.sin_perfiles ? m.contactados.clientes : null;
+const conteoBajas = m => m.medido && m.medido.perfiles_bajas;
 function vistaPerfiles(lista) {
-  const m = MESES[estado.i], c = m.contactados, hay = c && !c.sin_perfiles && ORDEN_PERFILES.length;
+  const m = MESES[estado.i], bajas = estado["poblacion-grupos"] === "bajas";
+  const meses = bajas ? lista : MESES.slice(0, estado.i + 1), conteo = bajas ? conteoBajas : conteoContactados;
+  const hay = ORDEN_PERFILES.length && meses.some(conteo);
   $("bloque-perfiles").hidden = !hay;
-  if (!hay) {
-    $("conclusion-perfiles").textContent = c && c.sin_perfiles ? sinGrupos(m, c) : "Sin datos de los contactados de este mes.";
-    return;
+  $("conclusion-perfiles").textContent = conclusionGrupos(m, bajas ? lista[lista.length - 1] : m, bajas);
+  if (hay) graficoGrupos(meses, conteo);
+  $("lectura-perfiles").innerHTML = ORDEN_PERFILES.map(p => `<p><b>${PERFILES[p].nombre}.</b> ${PERFILES[p].descripcion}</p>`).join("");
+  tablaGrupos(m);
+}
+function repartoDe(cuenta) {
+  const total = suma(ORDEN_PERFILES.map(p => cuenta[p] || 0));
+  return { total, pct: p => 100 * (cuenta[p] || 0) / total, mayor: ORDEN_PERFILES.reduce((a, b) => (cuenta[b] || 0) > (cuenta[a] || 0) ? b : a) };
+}
+function conclusionGrupos(m, ref, bajas) {
+  if (bajas) {
+    if (!ref || !conteoBajas(ref)) return "Todavía no hay meses medidos.";
+    const r = repartoDe(conteoBajas(ref));
+    return `${PERFILES[r.mayor].nombre}: ${Math.round(r.pct(r.mayor))}% de los que se fueron en ${nombreMes(ref.mes).toLowerCase()}.`;
   }
+  const c = m.contactados;
+  if (!c) return "Sin datos de los contactados de este mes.";
+  if (c.sin_perfiles) return sinGrupos(m, c);
+  const r = repartoDe(c.clientes);
+  return `${PERFILES[r.mayor].nombre}: ${miles(c.clientes[r.mayor] || 0)} de los ${miles(r.total)} contactados de ${nombreMes(m.mes).toLowerCase()}.`;
+}
+function graficoGrupos(meses, conteo) {
+  const x = meses.map(mm => etiqueta(mm.mes)), repartos = meses.map(mm => conteo(mm) ? repartoDe(conteo(mm)) : null);
+  const trazas = ORDEN_PERFILES.map((p, k) => {
+    const y = repartos.map(r => r ? r.pct(p) : null);
+    return { type: "bar", name: PERFILES[p].nombre, x, y, marker: { color: COLORES_GRUPOS[k % COLORES_GRUPOS.length], line: { color: "#fff", width: 1 } },
+      text: y.map(v => v != null && v >= 8 ? Math.round(v) + "%" : ""), textposition: "inside", insidetextanchor: "middle",
+      textfont: { family: MONO, size: 12, color: "#fff" }, hovertemplate: "%{y:.0f}%" };
+  });
+  const sinDatos = meses.map((mm, k) => repartos[k] ? null : { x: x[k], y: 50, text: "sin datos", showarrow: false, font: { family: MONO, size: 12, color: C.tinta } }).filter(Boolean);
+  dibujar("g-perfiles", trazas, base(320, { yaxis: { range: [0, 100], ticksuffix: "%" }, layout: { barmode: "stack", bargap: 0.35,
+    legend: { orientation: "h", x: 0, y: 1.2, font: { size: 13 }, traceorder: "normal" }, margin: { l: 56, r: 10, t: 52, b: 36 }, annotations: sinDatos } }));
+}
+function tablaGrupos(m) {
+  const c = m.contactados, hay = c && !c.sin_perfiles && ORDEN_PERFILES.length;
+  $("tabla-bloque-perfiles").hidden = !hay;
+  if (!hay) return;
   const n = p => c.clientes[p] || 0, total = suma(ORDEN_PERFILES.map(n));
-  const mayor = ORDEN_PERFILES.reduce((a, b) => n(b) > n(a) ? b : a);
-  $("conclusion-perfiles").textContent = `${PERFILES[mayor].nombre}: ${miles(n(mayor))} de los ${miles(total)} contactados.`;
-  const ref = [...lista].reverse().find(x => x.medido.perfiles_bajas), y = ORDEN_PERFILES.map(p => PERFILES[p].nombre);
-  const trazas = [{ type: "bar", orientation: "h", name: "Contactados", y, x: ORDEN_PERFILES.map(p => 100 * n(p) / total),
-    marker: { color: ACTUAL.color, cornerradius: 3 }, hovertemplate: "%{x:.0f}%<extra>Contactados</extra>" }];
-  if (ref) {
-    const b = ref.medido.perfiles_bajas, tb = suma(ORDEN_PERFILES.map(p => b[p] || 0));
-    trazas.push({ type: "bar", orientation: "h", name: `Se fueron en ${nombreMes(ref.mes).toLowerCase()}`, y,
-      x: ORDEN_PERFILES.map(p => 100 * (b[p] || 0) / tb), marker: { color: "#9fb0c4", cornerradius: 3 }, hovertemplate: "%{x:.0f}%<extra>Se fueron</extra>" });
-  }
-  dibujar("g-perfiles", trazas, base(250, { yaxis: { type: "category", autorange: "reversed", automargin: true, gridcolor: "rgba(0,0,0,0)", tickfont: { family: SANS, size: 13 } },
-    layout: { barmode: "group", bargap: 0.3, hovermode: "closest", margin: { l: 10, r: 10, t: 26, b: 30 },
-      xaxis: { type: "linear", ticksuffix: "%", gridcolor: C.linea, zeroline: false, tickfont: { family: MONO, size: 12 } } } }));
-  $("lectura-perfiles").innerHTML = "<p>Grupos armados con los clientes que se fueron, del análisis para Miranda. Dicen quiénes son los contactados, no por qué se van: muchos de ellos se van a quedar.</p>"
-    + (ref ? `<p>En gris, cómo se repartieron los que se fueron en ${nombreMes(ref.mes).toLowerCase()}, el último mes medido.</p>` : "");
+  $("th-contactados").textContent = `Contactados en ${nombreMes(m.mes).toLowerCase()}`;
   const otroMes = c.mes_rentabilidad && c.mes_rentabilidad !== m.mes;
   $("th-rentabilidad").textContent = "Le dejaron al banco en el último año" + (otroMes ? ` ${datoDeOtroMes(m, c)}` : "");
   $("tabla-perfiles").innerHTML = ORDEN_PERFILES.map(p => `<tr><td>${PERFILES[p].nombre}</td>
@@ -326,7 +354,7 @@ const datoDeOtroMes = (m, c) => `(dato de ${nombreMes(c.mes_rentabilidad).toLowe
 // Mes sin alguna de las variables de los grupos: cuáles faltan y lo que dejaron al banco todos los contactados juntos
 function sinGrupos(m, c) {
   const faltan = c.faltan.map(v => { const x = nombreVar(v); return x[0].toLowerCase() + x.slice(1); }), lista = faltan.length > 1 ? faltan.slice(0, -1).join(", ") + " y " + faltan.at(-1) : faltan[0];
-  let texto = `${nombreMes(m.mes)} llegó sin datos de ${lista}: este mes no se puede separar a los contactados en grupos.`;
+  let texto = `${nombreMes(m.mes)} llegó sin datos de ${lista}: este mes no se pueden armar los grupos.`;
   if (c.rentabilidad_total != null)
     texto += ` En el último año, los ${miles(c.total)} contactados le dejaron al banco ${millones(c.rentabilidad_total)}`
       + (c.mes_rentabilidad !== m.mes ? ` ${datoDeOtroMes(m, c)}` : "") + ".";
@@ -495,7 +523,11 @@ function tablaAnuladas() {
     : '<tr><td colspan="3" class="sin-dato">Ninguna variable en cero ni faltante.</td></tr>';
 }
 function graficoDrift() {
-  const d = DATOS.drift, solo = $("drift-criticas").checked, criticas = new Set(DATOS.criticas);
+  const contraEntrenamiento = estado["referencia-drift"] === "entrenamiento";
+  const d = contraEntrenamiento ? DATOS.drift_entrenamiento : DATOS.drift, solo = $("drift-criticas").checked, criticas = new Set(DATOS.criticas);
+  $("conclusion-drift").textContent = contraEntrenamiento
+    ? "Cuánto cambió cada variable contra los meses con que se entrenó el modelo actual"
+    : "Cuánto cambió cada variable contra el mes anterior";
   const filas = d.variables.map((v, k) => k).filter(k => !solo || criticas.has(d.variables[k]));
   if (!filas.length) { Plotly.purge("g-drift"); return; }
   const clase = p => p == null ? null : p < 0 ? 3 : p > 0.25 ? 2 : p > 0.1 ? 1 : 0;
@@ -514,16 +546,17 @@ function graficoDrift() {
 
 // Distribución de una variable mes a mes: cómo y hacia dónde cambió, además del PSI del mapa
 const valorCorto = v => Math.abs(v) >= 100 ? miles(v) : coma(v, 2);
+const VARIABLES_DISTRIBUCION = Object.keys(DATOS.distribuciones.variables);
 function variableElegida() {
   const d = DATOS.drift, k = d.meses.indexOf(MESES[estado.i].mes);
-  if (estado.variable && d.variables.includes(estado.variable)) return estado.variable;
+  if (estado.variable && VARIABLES_DISTRIBUCION.includes(estado.variable)) return estado.variable;
   // Si no se eligió ninguna, la que más cambió en el mes, sin contar las anuladas
   let mejor = d.variables[0], maximo = -Infinity;
   d.variables.forEach((v, j) => { const p = d.valores[j][k]; if (p != null && p >= 0 && p > maximo) { maximo = p; mejor = v; } });
   return mejor;
 }
 function vistaDistribucion() {
-  const dist = DATOS.distribuciones, variables = DATOS.drift.variables, criticas = new Set(DATOS.criticas);
+  const dist = DATOS.distribuciones, variables = VARIABLES_DISTRIBUCION, criticas = new Set(DATOS.criticas);
   if (!variables.length || !dist.meses.length) { $("conclusion-distribucion").textContent = "Sin datos guardados para mostrar."; return; }
   const v = variableElegida(), d = dist.variables[v], hoy = MESES[estado.i].mes;
   $("variable-distribucion").innerHTML = variables.map(x => `<option value="${x}" ${x === v ? "selected" : ""}>${nombreVar(x)}${criticas.has(x) ? " (crítica)" : ""}</option>`).join("");

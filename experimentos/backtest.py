@@ -29,7 +29,7 @@ import pandas as pd
 
 from pipeline.calibracion import calibrar, corregir_nivel
 from pipeline.scoring import aplicar, cargar_modelos, leer_clase, tasa_promedio
-from pipeline.entrenamiento import entrenar, leer_config, mes_de_periodo
+from pipeline.entrenamiento import entrenar, leer_config, mes_de_periodo, opciones_de_features
 from pipeline.features import calcular_features, features_vacias, periodo
 from pipeline.ganancia import COSTO_ESTIMULO, GANANCIA_ACIERTO, ganancia_suavizada
 from pipeline.validacion_datos import CARPETA_HISTORIA
@@ -64,7 +64,7 @@ def probar_mes(mes, config, modelo):
     conocidos = [atras(mes, 2)] + [atras(mes, meses) for meses in MESES_ATRAS_EXTRA]
     # Para 201906 y 201907, m-6 y m-7 caen antes de 201901: se saltean
     conocidos = [m for m in conocidos if (CARPETA_HISTORIA / f"{m}.parquet").exists()]
-    features = calcular_features([mes] + conocidos)
+    features = calcular_features([mes] + conocidos, **opciones_de_features(config["modelos"][modelo]))
     sacar = features_vacias(features, mes) if config["modelos"][modelo].get("sacar_features_vacias") else []
     entrenar(mes, modelo, config, sacar)
     modelos = cargar_modelos(mes, modelo)

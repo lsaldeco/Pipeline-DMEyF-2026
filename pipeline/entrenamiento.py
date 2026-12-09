@@ -22,7 +22,8 @@ import numpy as np
 import pandas as pd
 import yaml
 
-from pipeline.features import DERIVADAS_DE_FECHAS, SUFIJOS_HISTORIA_CURADA, calcular_features, periodo
+from pipeline.features import (COLUMNAS_COMPORTAMIENTO, DERIVADAS_DE_FECHAS, SUFIJO_MESES_DESDE_MAXIMO,
+                               SUFIJOS_HISTORIA_CURADA, calcular_features, periodo)
 from pipeline.semillas import SEMILLAS
 from pipeline.target import CLASES
 from pipeline.validacion_datos import CARPETA_CALIDAD, ESQUEMA, guardar, leer_esquema
@@ -102,9 +103,9 @@ def pesos_por_clase(clase, pesos):
     return np.select([clase == c for c in pesos], list(pesos.values()), 1.0)
 
 
-def armar_datos(meses, columna_clase):
-    """Features y clase de todos los clientes de los meses pedidos."""
-    features = calcular_features(meses)
+def armar_datos(meses, columna_clase, **opciones):
+    """Features y clase de todos los clientes de los meses pedidos. opciones: las de opciones_de_features."""
+    features = calcular_features(meses, **opciones)
     with duckdb.connect() as con:
         clases = con.execute(f"""
             SELECT numero_de_cliente, foto_mes, {columna_clase} AS clase
@@ -138,6 +139,9 @@ def columnas_del_modelo(columnas, ajustes, sin_features=()):
         columnas = [c for c in columnas if not c.endswith(SUFIJOS_HISTORIA_CURADA)]
     if ajustes.get("sacar_derivadas_de_fechas"):
         columnas = [c for c in columnas if c not in DERIVADAS_DE_FECHAS]
+    if not ajustes.get("comportamiento"):
+        columnas = [c for c in columnas
+                    if c not in COLUMNAS_COMPORTAMIENTO and not c.endswith(SUFIJO_MESES_DESDE_MAXIMO)]
     return columnas
 
 
@@ -148,18 +152,60 @@ def anotar_en_registro(fila):
     guardar(lambda ruta: registro.to_csv(ruta, index=False), REGISTRO)
 
 
+def cantidad_de_anuladas(mes, carpeta_calidad=CARPETA_CALIDAD):
+    """Cuántas variables anuló la validación en `mes`."""
+    ruta = carpeta_calidad / f"{mes}.csv"
+    if not ruta.exists():
+        raise ErrorDeEntrenamiento(f"No existe {ruta}: {mes} no pasó por la validación")
+    return int((pd.read_csv(ruta)["accion"] == "anular").sum())
+
+
+def ventana_de_entrenamiento(mes, nombre, config):
+    """Meses con que el modelo `nombre` se entrena para predecir `mes`, con sus reglas de exclusión: alguna variable
+    crítica anulada (excluir_meses_con_criticas_anuladas) o más de N variables anuladas (excluir_meses_con_mas_anuladas)."""
+    ajustes = config["modelos"][nombre]
+    criticas = leer_criticas(config) if ajustes.get("excluir_meses_con_criticas_anuladas") else []
+    maximo_anuladas = ajustes.get("excluir_meses_con_mas_anuladas")
+
+    def excluir(m):
+        if criticas and criticas_anuladas(m, criticas):
+            return True
+        return maximo_anuladas is not None and cantidad_de_anuladas(m) > maximo_anuladas
+
+    return meses_de_entrenamiento(mes, ajustes["meses_atras_desde"], ajustes["meses_atras_hasta"], excluir)
+
+
+def pesos_por_mes(foto_mes, meses, peso_mas_viejo):
+    """Peso de cada fila según su mes: sube en línea recta desde peso_mas_viejo (el mes más viejo de la ventana) hasta 1
+    (el más reciente). Sin peso_mas_viejo, todas pesan 1."""
+    if peso_mas_viejo is None or len(meses) < 2:
+        return np.ones(len(foto_mes))
+    escala = {m: peso_mas_viejo + (1 - peso_mas_viejo) * k / (len(meses) - 1) for k, m in enumerate(sorted(meses))}
+    return pd.Series(foto_mes).map(escala).to_numpy()
+
+
+def usa_historia_completa(ajustes):
+    """historia_curada: todas pide la historia curada de todas las variables, no solo las de la lista."""
+    return ajustes.get("historia_curada") == "todas"
+
+
+def opciones_de_features(ajustes):
+    """Qué features opcionales necesita un modelo, para calcular_features."""
+    return {"historia_completa": usa_historia_completa(ajustes), "comportamiento": bool(ajustes.get("comportamiento"))}
+
+
+def opciones_para_modelos(config, modelos):
+    """Las opciones que necesita alguno de los modelos: con eso alcanza una sola llamada a calcular_features."""
+    por_modelo = [opciones_de_features(config["modelos"][m]) for m in modelos]
+    return {k: any(o[k] for o in por_modelo) for k in ("historia_completa", "comportamiento")}
+
+
 def entrenar(mes, nombre, config=None, sin_features=()):
     """Entrena el modelo `nombre` de config.yaml para predecir `mes`. Devuelve las rutas de los modelos.
     sin_features: columnas que no se usan (las vacías del mes a puntuar, ver features.features_vacias)."""
     config = config or leer_config()
     ajustes = config["modelos"][nombre]
-    criticas = leer_criticas(config) if ajustes.get("excluir_meses_con_criticas_anuladas") else []
-
-    def con_criticas_anuladas(m):
-        return bool(criticas_anuladas(m, criticas)) if criticas else False
-
-    meses = meses_de_entrenamiento(mes, ajustes["meses_atras_desde"], ajustes["meses_atras_hasta"],
-                                   con_criticas_anuladas)
+    meses = ventana_de_entrenamiento(mes, nombre, config)
     params, pesos, arboles, prueba = leer_hiperparametros(ajustes["hiperparametros"])
     if ajustes.get("hilos"):
         params["num_threads"] = ajustes["hilos"]
@@ -170,7 +216,7 @@ def entrenar(mes, nombre, config=None, sin_features=()):
         params["neg_bagging_fraction"] = ajustes["continua_por_arbol"]
 
     inicio = time.time()
-    todos = armar_datos(meses, ajustes["clase"])
+    todos = armar_datos(meses, ajustes["clase"], **opciones_de_features(ajustes))
     # Clases que no entran al entrenamiento: ni como bajas ni como clientes que se quedan
     if ajustes.get("sacar_clases"):
         todos = todos[~todos["clase"].isin(ajustes["sacar_clases"])]
@@ -189,7 +235,8 @@ def entrenar(mes, nombre, config=None, sin_features=()):
         datos = muestrear(todos, ajustes["muestra_continua"], semilla)
         clase = datos["clase"].to_numpy()
         dtrain = lgb.Dataset(datos[columnas], label=np.isin(clase, ["BAJA+2", *pesos]).astype(int),
-                             weight=pesos_por_clase(clase, pesos))
+                             weight=pesos_por_clase(clase, pesos)
+                             * pesos_por_mes(datos["foto_mes"], meses, ajustes.get("peso_mes_mas_viejo")))
         modelo = lgb.train({**params, "seed": semilla}, dtrain, num_boost_round=arboles)
         archivo = carpeta / f"semilla_{semilla}.txt"
         guardar(lambda ruta: modelo.save_model(ruta), archivo)

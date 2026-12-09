@@ -134,6 +134,7 @@ def correr_mes(ruta_csv):
 
     print(f"\n{mes} procesado en {total} s. Anuladas: {validacion['anuladas'] or 'ninguna'}. "
           f"Faltantes, incluidas en las anuladas: {validacion['faltantes'] or 'ninguna'}. "
+          f"Columnas que sobran, no se usan: {validacion['columnas_que_sobran'] or 'ninguna'}. "
           f"Avisos: {validacion['avisos'] or 'ninguno'}", flush=True)
     if criticas:
         print(f"ATENCIÓN: {mes} trae variables críticas anuladas: {criticas}. "

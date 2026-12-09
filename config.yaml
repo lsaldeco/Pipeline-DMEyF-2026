@@ -200,6 +200,23 @@ modelos:
     excluir_meses_con_criticas_anuladas: true
     sacar_derivadas_de_fechas: true
 
+  # Prueba del 9-dic: el competidor con las features de comportamiento (ponderado_comportamiento dio +5,5 M sobre el
+  # principal, debajo del margen). Criterio fijado antes de correr (experimentos/backtest.py, 201909 + 201910,
+  # proporción fija): reemplaza al competidor actual si no pierde más de 6 M contra sus 550,9 M y el mes entra en 900 s.
+  sin_baja3_reciente_comportamiento:
+    nombre: Sin BAJA+3 reciente con comportamiento
+    hiperparametros: experimentos/resultados/optimizacion_sin_baja3_reciente.json
+    clase: clase_ternaria
+    meses_atras_desde: 4
+    meses_atras_hasta: 2
+    comportamiento: true
+    muestra_continua: 0.10
+    semillas: 10
+    hilos: 8
+    sacar_features_vacias: true
+    excluir_meses_con_criticas_anuladas: true
+    sacar_derivadas_de_fechas: true
+
 
   # Segunda etapa sobre el ponderado (pipeline/segunda_etapa.py): reordena la franja dudosa de su ranking con un
   # modelo chico entrenado con la franja de m-3 y m-2. No entrena un modelo propio. Backtest 2019 (201909 y 201910):

@@ -8,8 +8,8 @@ Antes de empezar avisa si hay otros procesos usando CPU.
 Con --forzar, un mes que la validación frenaría por los clientes (archivo que parece incompleto) sigue igual, y el
 control y el motivo quedan en datos/meses_forzados.csv, en el log y en el dashboard. Usarlo solo después de revisar
 el archivo.
-Después de anotar el mes mide el drift contra los meses de entrenamiento del campeón (pipeline/drift.py), que solo
-informa.
+Antes de guardar las métricas mide el drift contra los meses de entrenamiento del campeón (pipeline/drift.py), que
+solo informa: si falla, el mes sigue.
 """
 import argparse
 import csv
@@ -36,6 +36,19 @@ LIMITE_SEGUNDOS = 15 * 60
 CARGA_QUE_AVISA = 1.0
 
 
+def medir_drift(mes, config):
+    """Fila de métricas con cuántas variables tienen drift contra el entrenamiento. Solo informa: si falla, avisa y
+    devuelve una lista vacía."""
+    try:
+        ventana, fuertes = medir_drift_contra_entrenamiento(mes, config)
+    except Exception as error:
+        print(f"No se pudo medir el drift contra el entrenamiento: {error!r}. Para medirlo: "
+              f"python -m pipeline.drift {mes}", flush=True)
+        return []
+    print(f"Drift contra el entrenamiento ({ventana}): {fuertes} variables con PSI mayor a 0,25", flush=True)
+    return [(mes, None, "variables_drift_entrenamiento", fuertes)]
+
+
 class Cronometro:
     """Corre cada etapa, mide cuánto tarda y, si falla, dice en cuál fue."""
 
@@ -43,11 +56,11 @@ class Cronometro:
         self.inicio = time.time()
         self.etapas = {}
 
-    def medir(self, etapa, funcion, *args):
+    def medir(self, etapa, funcion, *args, **opciones):
         print(f"[{etapa}] empieza", flush=True)
         comienzo = time.time()
         try:
-            resultado = funcion(*args)
+            resultado = funcion(*args, **opciones)
         except Exception:
             print(f"[{etapa}] falló: el mes no queda procesado", flush=True)
             raise
@@ -123,6 +136,8 @@ def correr_mes(ruta_csv, forzar=None):
 
     total = reloj.total()
     envios = decisiones.groupby("estrategia")["enviar"].sum()
+    # Todas las métricas del mes van en una sola llamada: agregar_metricas reemplaza las filas previas de esta
+    # corrida y este mes, así que una segunda llamada borraría las de la primera
     agregar_metricas(mes, [(mes, None, f"segundos_{etapa}", s) for etapa, s in reloj.etapas.items()]
                      + [(mes, None, "segundos_total", total),
                         (mes, None, "clientes", ingesta["clientes"]),
@@ -136,19 +151,11 @@ def correr_mes(ruta_csv, forzar=None):
                         (mes, None, "features_vacias_mes_conocido", len(vacias_conocido)),
                         (mes, None, "forzado", int(bool(forzado)))]
                      + [(mes, estrategia, "envios", int(n)) for estrategia, n in envios.items()]
-                     + estabilidad + medidas)
+                     + estabilidad + medidas + medir_drift(mes, config))
     # El mes se anota antes del dashboard: si el dashboard falla, la salida ya está lista y no hay que reprocesar
     anotar_procesado(mes, ingesta["sha256"], total)
     if forzado:
         anotar_forzado(mes, forzado["control"], forzar)
-    # Solo informa: si falla, el mes ya está procesado
-    try:
-        ventana, fuertes = medir_drift_contra_entrenamiento(mes, config)
-        agregar_metricas(mes, [(mes, None, "variables_drift_entrenamiento", fuertes)])
-        print(f"Drift contra el entrenamiento ({ventana}): {fuertes} variables con PSI mayor a 0,25", flush=True)
-    except Exception as error:
-        print(f"No se pudo medir el drift contra el entrenamiento: {error!r}. Para medirlo: "
-              f"python -m pipeline.drift {mes}", flush=True)
     try:
         armar_dashboard()
     except Exception as error:

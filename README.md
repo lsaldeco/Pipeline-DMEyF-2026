@@ -2,7 +2,7 @@
 
 Trabajo final de Data Mining en Economía y Finanzas (UBA, 2026).
 
-Cada mes, el pipeline recibe los datos de los clientes, estima quiénes se van a dar de baja dentro de dos meses (BAJA+2), decide a quiénes conviene contactar con un estímulo de retención y actualiza un dashboard de seguimiento. Los modelos y las estrategias se eligieron solo con datos de 2019; 2020 es la producción simulada.
+Cada mes, el pipeline recibe los datos de los clientes, estima quiénes se van a dar de baja dentro de dos meses (BAJA+2), decide a quiénes conviene contactar con un estímulo de retención y actualiza un dashboard de seguimiento. 
 
 ## Procesar un mes
 
@@ -10,28 +10,33 @@ Cada mes, el pipeline recibe los datos de los clientes, estima quiénes se van a
     python correr_mes.py input/202007.csv
 
 Al terminar quedan:
-- `output/churn_<yyyymm>.csv`: la recomendación de la estrategia campeona, con `numero_de_cliente`, `probabilidad` y `enviar` (1 o 0).
+- `output/churn_<yyyymm>.csv`: la recomendación de la estrategia principal, con `numero_de_cliente`, `probabilidad`, `enviar` (1 o 0) y `rentabilidad_anual` (lo que el banco ganó con el cliente en el último año; vacío si la variable llegó rota).
 - `reportes/dashboard.html`: el dashboard, que se abre con cualquier navegador y funciona sin conexión.
 - `reportes/metricas.csv`: la tabla histórica de la que sale el dashboard.
 
-Cada archivo se procesa una sola vez y en orden: para procesar un mes tiene que estar procesado el anterior. Si una etapa falla, el pipeline frena, dice en cuál fue y el mes no queda anotado, así que se puede volver a correr el mismo comando después de resolverlo. 
+Cada archivo se procesa una sola vez y en orden: para procesar un mes tiene que estar procesado el anterior. Si una etapa falla, el pipeline frena, dice en cuál fue y el mes no queda anotado, así que se puede volver a correr el mismo comando después de resolverlo. El mes debería tardar menos de 15 minutos. Si tarda más, el log y el dashboard lo avisan.
 
-## Qué hace cada mes
+**Si el archivo parece incompleto.** La validación frena el procesamiento del mes si sigue una parte demasiado chica de los clientes activos del mes anterior, o si los que no siguen se concentran en un mismo tramo de clientes. Después de revisar el archivo, se puede procesar igual dejando escrito el motivo. El mes queda anotado como forzado en `datos/meses_forzados.csv`, en el log y en el dashboard. Sin `--forzar`, el control sigue frenando el procesamiento del mes. 
 
-| Etapa | Script | Qué hace |
+**Si falla el dashboard.** El mes se procesa igual. Para rearmar el dashboard tras detectar por qué falló: `python -m pipeline.dashboard`.
+
+## Pasos del pipeline
+
+ Etapa | Script | Qué hace |
 |---|---|---|
 | Ingesta | `pipeline/ingesta.py` | Valida el nombre, el mes y la cantidad de clientes del archivo; luego guarda una copia. |
-| Validación | `pipeline/validacion_datos.py` | Convierte en `NULL` los ceros anómalos, trata como anuladas las variables faltantes, detiene el proceso si el archivo parece incompleto y alerta sobre cambios en las distribuciones mediante PSI. Los umbrales están definidos en `docs/umbrales.md`. |
+| Validación | `pipeline/validacion_datos.py` | Convierte en `NULL` los ceros anómalos, trata como anuladas las variables faltantes, detiene el proceso si el archivo parece incompleto y alerta sobre cambios en las distribuciones contra el mes anterior mediante PSI. Los umbrales están definidos en `docs/umbrales.md`. |
 | Clases | `pipeline/target.py` | Recalcula las etiquetas BAJA+1, BAJA+2 y BAJA+3 a partir del nuevo mes. |
-| Features | `pipeline/features.py` | Calcula valores actuales, rezagos (*lags*), diferencias (*deltas*), cambios relativos de 1 y 2 meses, tendencias de 4 meses y sumas de las tarjetas. |
-| Entrenamiento | `pipeline/entrenamiento.py` | Reentrena cada modelo utilizando su respectiva ventana de tres meses. |
+| Features | `pipeline/features.py` | Calcula valores actuales, rezagos (*lags*), diferencias (*deltas*), cambios relativos de 1 y 2 meses, tendencias de 4 meses, sumas de las tarjetas y la historia curada de 22 variables (6 meses). |
+| Entrenamiento | `pipeline/entrenamiento.py` | Reentrena cada modelo con su ventana de tres meses. |
 | Scoring | `pipeline/scoring.py`, `pipeline/calibracion.py` | Calcula los scores de los clientes y los transforma en probabilidades calibradas. |
-| Segunda etapa | `pipeline/segunda_etapa.py` | Reordena la franja de clientes con mayor incertidumbre del ranking del modelo principal, como estrategia alternativa. |
-| Decisión | `pipeline/decision.py` | Determina qué clientes se seleccionan para cada estrategia y genera la salida del modelo principal. |
-| Desempeño | `pipeline/desempeno.py`, `pipeline/ganancia.py` | Evalúa las estrategias correspondientes al mes de hace dos meses, para el cual ya se conocen las bajas efectivas, y calcula sus ganancias. |
+| Segunda etapa | `pipeline/segunda_etapa.py` | Reordena la franja de clientes con mayor incertidumbre del ranking de un modelo, como estrategia en prueba. |
+| Decisión | `pipeline/decision.py` | Determina qué clientes se seleccionan en cada estrategia y genera la salida de la principal. |
+| Desempeño | `pipeline/desempeno.py`, `pipeline/ganancia.py` | Evalúa las estrategias en el mes de hace dos meses, cuyas bajas ya se conocen, y calcula sus ganancias. |
 | Reporte | `pipeline/reporte.py`, `pipeline/dashboard.py` | Actualiza la tabla histórica de métricas y genera el dashboard. |
+| Drift | `pipeline/drift.py` | Mide el PSI de cada variable del mes contra los meses con que se entrenó el modelo principal. Solo informa: no cambia ninguna decisión. |
 
-`correr_mes.py` corre las etapas en orden y mide el tiempo de cada una.
+`correr_mes.py` corre las etapas en orden y mide el tiempo de cada una. El drift contra el entrenamiento se puede medir aparte para meses ya procesados: `python -m pipeline.drift 202001 202002`.
 
 ## Modelos y estrategias
 
@@ -39,13 +44,14 @@ Todo está en `config.yaml`.
 
 | Estrategia | Rol | Modelo |
 |---|---|---|
-| `ponderado_proporcion` | Principal: su recomendación es la que se entrega | LightGBM con BAJA+2 como positivo y BAJA+1 y BAJA+3 con pesos buscados por Optuna; entrena con m−5 a m−3; 5 semillas |
-| `sin_baja3_reciente_proporcion` | Competidor | LightGBM con BAJA+2 y BAJA+1 con peso; entrena con m−4 a m−2; `max_bin` 255; 5 semillas |
-| `ponderado_reordenado_proporcion` | En prueba | El campeón con su franja dudosa (del 1,5% al 5% de la cartera) reordenada por la segunda etapa |
+| `ponderado_proporcion` | Principal: su recomendación es la que se entrega | LightGBM con BAJA+2 como positivo y BAJA+1 y BAJA+3 con pesos buscados por Optuna; entrena con m−5 a m−3; historia curada; 10 semillas |
+| `sin_baja3_reciente_proporcion` | Competidor | LightGBM con BAJA+2 y BAJA+1 con peso; entrena con m−4 a m−2; 10 semillas |
+| `ponderado_reordenado_proporcion` | En prueba | El principal con su franja dudosa (del 1,5% al 5% de la cartera) reordenada por la segunda etapa |
+| `sin_baja3_reciente_reordenado_proporcion` | En prueba | Lo mismo sobre el competidor |
 
-Las tres contactan al 2,5% de los clientes de mayor score, el corte que ganó el backtest de 2019. Un competidor pasa a candidato a principal si gana en al menos 3 de los últimos 4 meses medidos y también en el acumulado.
+Todas contactan al 2,5% de los clientes de mayor score, el corte que ganó el backtest de 2019. Un competidor pasa a candidato a principal si gana en al menos 3 de los últimos 4 meses medidos y, en el acumulado de esos meses, por más de 6 M (el ruido medido en 2019 entre modelos equivalentes). El cambio lo decide una persona, en `config.yaml`.
 
-**Meses con datos rotos.** Cada modelo se entrena sin las features que llegan vacías para todos los clientes del mes a puntuar, y un mes con alguna de las `variables_criticas` de `config.yaml` anulada no entra a la ventana de entrenamiento: se usa uno anterior.
+**Meses con datos rotos.** Cada modelo se entrena sin las features que llegan vacías para todos los clientes del mes a puntuar, y un mes con alguna de las `variables_criticas` de `config.yaml` anulada no entra a la ventana de entrenamiento (se usa uno anterior).
 
 ## Instalar en una VM nueva
 
@@ -62,21 +68,21 @@ Después, una de dos:
 - **Empezar de cero:** carga inicial con 2019 y, si hacen falta, los archivos de prueba de 2020:
       python carga_inicial.py --crudo ~/buckets/b1/datasets/competencia_02_crudo.csv.gz --desde 201901 --hasta 201912
       python -m experimentos.generar_archivos_de_prueba --crudo ~/buckets/b1/datasets/competencia_02_crudo.csv.gz --meses 202001 202002 202003 202004 202005 202006
-  La segunda etapa necesita además los scores fuera de muestra del modelo principal de 201910 a 201912 (`datos/scores_fuera_de_muestra/`), que deja `experimentos/franja_dudosa.py`. Sin ellos, en 202001 a 202003 queda igual que el campeón.
-
+  Las segundas etapas necesitan además los scores fuera de muestra del principal y del competidor de m−3 y m−2 para los primeros meses (`datos/scores_fuera_de_muestra/<modelo>/`), que deja `experimentos/franja_dudosa.py --modelo <modelo> --meses ...`. Sin ellos no frenan: avisan y quedan iguales a su modelo base hasta que el pipeline guarda sus propios scores.
+  
 ## Carpetas
 
 | Carpeta | Contenido |
 |---|---|
 | `pipeline/` | Scripts del pipeline mensual: una etapa por archivo. |
-| `experimentos/` | Búsqueda de hiperparámetros, backtests y diagnósticos, junto con sus resultados. |
+| `experimentos/` | Búsqueda de hiperparámetros, backtests, diagnósticos y pruebas descartadas (por ejemplo, el ensamble del principal y el competidor), junto con sus resultados. |
 | `docs/` | Documentación y criterios de validación. |
 | `input/` | Archivo del mes, con formato `yyyymm.csv`. |
 | `output/` | Recomendación del mes, en formato `churn_yyyymm.csv`. |
-| `data/` | Copias de los archivos, historia validada, calidad, clases, predicciones, decisiones y meses procesados. |
+| `datos/` | Copias de los archivos, historia validada, calidad, clases, predicciones, decisiones, meses procesados y meses forzados. |
 | `modelos/` | Modelos entrenados por mes y `registro.csv`, con los meses y parámetros de entrenamiento de cada modelo. |
 | `reportes/` | Tabla histórica de métricas, curvas de ganancia y dashboard. |
 
 ## Reproducibilidad
 
-Las semillas están en `pipeline/semillas.py` y las versiones de las librerías, en `requirements.txt`. Los hiperparámetros de cada modelo salen de `experimentos/resultados/optimizacion_<modelo>.json`, y la evidencia que respalda las decisiones de los backtests de la misma carpeta.
+Las semillas están en `pipeline/semillas.py` y las versiones de las librerías, en `requirements.txt`. Los hiperparámetros de cada modelo salen de `experimentos/resultados/optimizacion_<modelo>.json`, y la evidencia que respalda las decisiones, de los backtests de la misma carpeta.

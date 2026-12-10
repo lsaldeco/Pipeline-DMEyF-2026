@@ -1,0 +1,34 @@
+{
+  "modelo": "solo_baja2_sin_otras_bajas",
+  "clase": "clase_extendida",
+  "auc_validacion": 0.9129992409657978,
+  "params": {
+    "num_leaves": 279,
+    "learning_rate": 0.018212349067237458,
+    "min_data_in_leaf": 281,
+    "feature_fraction": 0.37694722953491755,
+    "bagging_fraction": 0.5875762928966245,
+    "lambda_l1": 0.22662808735308082,
+    "lambda_l2": 0.3577325849996065,
+    "min_gain_to_split": 0.8897183699884154
+  },
+  "arboles": 242,
+  "prueba": 20,
+  "pruebas_terminadas": 40,
+  "meses_entrena": [
+    201903,
+    201904,
+    201905
+  ],
+  "mes_valida": 201908,
+  "muestra_continua": 0.25,
+  "fijos": {
+    "objective": "binary",
+    "metric": "auc",
+    "bagging_freq": 1,
+    "max_bin": 31,
+    "feature_pre_filter": false,
+    "verbose": -1,
+    "seed": 130399
+  }
+}

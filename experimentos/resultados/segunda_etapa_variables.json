@@ -1,0 +1,37 @@
+{
+  "franja": [
+    0.015,
+    0.05
+  ],
+  "meses": [
+    201906,
+    201907
+  ],
+  "variables": [
+    "mcaja_ahorro_dolares_tendencia4",
+    "Visa_mconsumospesos_delta1",
+    "mcaja_ahorro_dolares",
+    "Visa_mconsumototal_delta1",
+    "mprestamos_personales_tendencia4",
+    "mcomisiones_mantenimiento_lag2",
+    "mrentabilidad",
+    "mcaja_ahorro_dolares_relativo2",
+    "cliente_antiguedad_relativo2",
+    "Visa_mpagospesos_lag1",
+    "mcuentas_saldo_relativo1",
+    "ccomisiones_mantenimiento_lag2",
+    "Visa_mfinanciacion_limite_lag2",
+    "Master_mlimitecompra_lag1",
+    "Visa_mpagospesos_lag2",
+    "Visa_mconsumosdolares_tendencia4",
+    "Master_mpagospesos_tendencia4",
+    "Visa_fechaalta_relativo1",
+    "Visa_mfinanciacion_limite",
+    "mcuenta_debitos_automaticos_lag2",
+    "mautoservicio_lag1",
+    "mrentabilidad_tendencia4",
+    "mtransferencias_recibidas_delta2",
+    "Visa_cconsumos_relativo1",
+    "Visa_mpagominimo_delta2"
+  ]
+}

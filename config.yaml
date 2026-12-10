@@ -38,7 +38,9 @@ modelos:
     muestra_continua: 0.10
     # Cuántas semillas de pipeline/semillas.py, cada una con su muestra de CONTINUA; se promedian las
     # probabilidades. Backtest 2019 (201909 y 201910): 5 semillas 556,4 M contra 547,6 M con 1. Pasa a 10 el 4-dic
-    semillas: 10
+    # y a 20 el 9-dic: con 20 en los cuatro modelos, 202006 tarda 697 s en la VM de 12 vCPU. De 10 a 20 semillas
+    # cambian 99 de los 3.818 envíos de 202006; la ganancia con 20 está sin medir
+    semillas: 20
     # Medido el 3-dic: con 4, 7 y 8 hilos el entrenamiento tarda lo mismo (80-82 s)
     hilos: 8
     # Entrena sin las features que vienen en NULL para todos los clientes del mes a puntuar.
@@ -194,7 +196,8 @@ modelos:
     meses_atras_desde: 4
     meses_atras_hasta: 2
     muestra_continua: 0.10
-    semillas: 10
+    # 20 desde el 9-dic, por el tiempo medido en la VM de la clase (ver el modelo principal)
+    semillas: 20
     hilos: 8
     sacar_features_vacias: true
     excluir_meses_con_criticas_anuladas: true
@@ -228,7 +231,8 @@ modelos:
     segunda_etapa_de: ponderado
     # Del 1,5% al 5% de la cartera: donde la tasa de BAJA+2 anda cerca del 2,5% (diagnóstico de 201906 a 201910)
     franja: [0.015, 0.05]
-    semillas: 5
+    # 20 desde el 9-dic (el backtest de 2019 se hizo con 5): son modelos chicos y suman unos segundos
+    semillas: 20
     # Las 25 que más usa la segunda etapa entrenada con todas las variables en la franja de 201906 y 201907,
     # menos Visa_fechaalta_relativo1, que depende del calendario (sacar_derivadas_de_fechas)
     variables:
@@ -267,7 +271,8 @@ modelos:
     segunda_etapa_de: sin_baja3_reciente
     # La misma franja que el campeón: el diagnóstico del retador (201906 a 201912) da cruces parecidos
     franja: [0.015, 0.05]
-    semillas: 5
+    # 20 desde el 9-dic (el backtest de 2019 se hizo con 5): son modelos chicos y suman unos segundos
+    semillas: 20
     # Las 25 que más usa la segunda etapa entrenada con todas las variables en la franja del retador de 201906 y 201907
     variables:
       - mcaja_ahorro_dolares_razon_historia

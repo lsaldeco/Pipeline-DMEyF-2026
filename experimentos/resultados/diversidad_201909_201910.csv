@@ -1,0 +1,7 @@
+mes,modelo_a,modelo_b,spearman,coincidencia_envios,ganancia_a,ganancia_b,ganancia_ensamble,ganancia_principal
+201909,ponderado,sin_baja3_reciente,0.9308,0.828,261387500,258087500,261387500,261387500
+201909,ponderado,sin_baja3_reciente_comportamiento,0.928,0.825,261387500,245987500,262487500,261387500
+201909,sin_baja3_reciente,sin_baja3_reciente_comportamiento,0.9865,0.939,258087500,245987500,252587500,261387500
+201910,ponderado,sin_baja3_reciente,0.9256,0.84,295047500,292847500,299447500,295047500
+201910,ponderado,sin_baja3_reciente_comportamiento,0.9248,0.834,295047500,293947500,290647500,295047500
+201910,sin_baja3_reciente,sin_baja3_reciente_comportamiento,0.9854,0.942,292847500,293947500,293947500,295047500

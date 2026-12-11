@@ -14,7 +14,7 @@ import pandas as pd
 from sklearn.linear_model import LogisticRegression
 
 from pipeline.entrenamiento import mes_de_periodo
-from pipeline.features import calcular_features, features_vacias, periodo
+from pipeline.features import features_guardadas, features_vacias, periodo
 from pipeline.scoring import CARPETA_PREDICCIONES, MESES_HASTA_CONOCIDO, guardar_tabla, leer_clase, score_guardado
 from pipeline.semillas import SEMILLAS
 
@@ -120,7 +120,7 @@ def aplicar_segunda_etapa(mes, nombre, predicciones, features, config):
               flush=True)
         resultado = base[["numero_de_cliente", "score", "probabilidad"]].copy()
     else:
-        de_antes = calcular_features(meses)
+        de_antes = features_guardadas(meses)
         tablas = [guardados[m].merge(leer_clase(m), on="numero_de_cliente")
                   .merge(de_antes[de_antes["foto_mes"] == m], on="numero_de_cliente") for m in meses]
         del_mes = base[["numero_de_cliente", "score"]].merge(features[features["foto_mes"] == mes],

@@ -23,7 +23,7 @@ import pandas as pd
 import yaml
 
 from pipeline.features import (COLUMNAS_COMPORTAMIENTO, DERIVADAS_DE_FECHAS, SUFIJO_MESES_DESDE_MAXIMO,
-                               SUFIJOS_HISTORIA_CURADA, calcular_features, periodo)
+                               SUFIJOS_HISTORIA_CURADA, features_guardadas, periodo)
 from pipeline.semillas import SEMILLAS
 from pipeline.target import CLASES
 from pipeline.validacion_datos import CARPETA_CALIDAD, ESQUEMA, guardar, leer_esquema
@@ -105,7 +105,7 @@ def pesos_por_clase(clase, pesos):
 
 def armar_datos(meses, columna_clase, **opciones):
     """Features y clase de todos los clientes de los meses pedidos. opciones: las de opciones_de_features."""
-    features = calcular_features(meses, **opciones)
+    features = features_guardadas(meses, **opciones)
     with duckdb.connect() as con:
         clases = con.execute(f"""
             SELECT numero_de_cliente, foto_mes, {columna_clase} AS clase

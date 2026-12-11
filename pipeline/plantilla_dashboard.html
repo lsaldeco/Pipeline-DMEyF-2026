@@ -75,6 +75,16 @@ section.franja th { background: var(--blanco); }
 td { padding: 9px 12px; border-bottom: 1px solid var(--linea); font-size: 15px; }
 td.var { font: 400 14px var(--sans); }
 td.var small { font: 400 12px var(--mono); color: var(--azul-gris); margin-left: 8px; }
+.subpestanas { padding: 18px 44px 0; }
+.ficha { font-size: 13px; }
+.ficha th, .ficha td { padding: 7px 10px; vertical-align: top; }
+.ficha th { text-transform: none; letter-spacing: 0; font-size: 13px; }
+.ficha th small { display: block; font: 400 12px var(--mono); color: var(--azul-gris); }
+.ficha td:first-child { font-weight: 600; white-space: nowrap; }
+[data-modelo] { cursor: help; }
+.flotante { position: fixed; z-index: 10; max-width: 340px; background: var(--papel); border: 1px solid var(--azul-profundo); border-radius: 6px;
+  padding: 10px 12px; font: 400 13px/1.45 var(--sans); box-shadow: 0 4px 14px rgba(30,42,59,.15); }
+.flotante b { display: block; margin-bottom: 4px; }
 .resumen p { font: 400 19px/1.45 var(--serif); margin: 8px 0 0; max-width: 900px; }
 td.accion { font-size: 14px; color: var(--azul-gris); }
 td.n, th.n { text-align: right; }
@@ -138,6 +148,12 @@ td.n, th.n { text-align: right; }
 </div>
 
 <div class="vista" id="modelo" hidden>
+  <div class="subpestanas"><div class="segmentos" data-grupo="sub-modelo"><button aria-pressed="true" data-valor="desempeno">Desempeño</button><button aria-pressed="false" data-valor="ficha">Ficha de los modelos</button></div></div>
+  <section id="seccion-ficha" hidden>
+    <div class="rotulo">Ficha de los modelos</div>
+    <div class="tabla"><table class="ficha"><thead id="ficha-cabecera"></thead><tbody id="ficha-cuerpo"></tbody></table></div>
+  </section>
+  <div id="secciones-desempeno">
   <section>
     <div class="rotulo">Desempeño</div>
     <div class="conclusion" id="conclusion-modelo"></div>
@@ -182,7 +198,9 @@ td.n, th.n { text-align: right; }
     <div id="g-tiempos"></div>
   </section>
 </div>
+</div>
 
+<div class="flotante" id="flotante" hidden></div>
 <div class="vista" id="avisos" hidden>
   <section>
     <div class="rotulo">Diagnóstico</div>
@@ -207,10 +225,10 @@ td.n, th.n { text-align: right; }
     <div class="cabecera-grafico"><div class="rotulo">Cómo cambió la variable</div><select id="variable-distribucion" aria-label="Variable"></select></div>
     <div class="conclusion" id="conclusion-distribucion"></div>
     <div class="mitades">
-      <div><div class="cabecera-grafico"><h3>Valores distintos de cero, por mes</h3></div><div id="g-distribucion"></div></div>
+      <div><div class="cabecera-grafico"><h3>Valores de los clientes que no están en cero, por mes</h3></div><div id="g-distribucion"></div></div>
       <div><div class="cabecera-grafico"><h3>Clientes en cero o sin dato</h3></div><div id="g-ceros"></div></div>
     </div>
-    <p class="nota">La caja va del percentil 25 al 75 y la raya del medio es la mediana; las líneas, del percentil 5 al 95. Se calcula sin los ceros, que se muestran a la derecha.</p>
+    <p class="nota">Cada caja resume, para ese mes, los valores de los clientes que no están en cero. La caja abarca a la mitad central de esos clientes (del percentil 25 al 75) y la raya dentro de la caja es la mediana: la mitad de los clientes está por encima y la otra mitad por debajo. Las líneas llegan hasta los percentiles 5 y 95. Los clientes en cero o sin dato se muestran a la derecha.</p>
   </section>
 </div>
 </main>
@@ -236,7 +254,7 @@ const suma = a => a.reduce((x, y) => x + y, 0);
 const sumarMeses = (mes, n) => { const p = Math.floor(mes / 100) * 12 + (mes % 100) - 1 + n; return Math.floor(p / 12) * 100 + (p % 12) + 1; };
 
 const estado = { i: MESES.length - 1, vista: "negocio", "metrica-resultado": "ganancia", "vista-diferencia": "mensual", "poblacion-grupos": "contactados", "referencia-drift": "anterior",
-  "metrica-modelo": "auc", alternativo: ALTERNATIVOS.length ? ALTERNATIVOS[0].clave : null, variable: null };
+  "metrica-modelo": "auc", "sub-modelo": "desempeno", alternativo: ALTERNATIVOS.length ? ALTERNATIVOS[0].clave : null, variable: null };
 const $ = id => document.getElementById(id);
 
 // Meses cuyo resultado ya se conocía al procesar el mes elegido
@@ -260,9 +278,10 @@ const resaltar = (lista, elegido, color) => lista.map(x => x === elegido ? color
 // ---------- Negocio ----------
 function vistaNegocio() {
   const m = MESES[estado.i], anterior = MESES[estado.i - 1];
-  $("resumen").innerHTML = (m.resumen || []).map(f => `<p>${f}</p>`).join("");
-  $("rotulo-campana").textContent = "Campaña de " + nombreMes(m.mes).toLowerCase();
-  $("conclusion-campana").textContent = `Contactar a ${miles(m.envios)} clientes, con una inversión de ${millones(m.costo)}.`;
+  // El encabezado de cada frase (hasta los dos puntos) va en negrita
+  $("resumen").innerHTML = (m.resumen || []).map(f => `<p>${f.replace(/^([^:]+:)/, "<b>$1</b>")}</p>`).join("");
+  $("rotulo-campana").textContent = "Recomendación para " + nombreMes(m.mes).toLowerCase();
+  $("conclusion-campana").textContent = `Contactar ${miles(m.envios)} clientes (${millones(m.costo)}).`;
   const delta = anterior ? m.envios - anterior.envios : null;
   $("fila-campana").innerHTML = `
     <div class="dato"><div class="v">${miles(m.envios)}</div><div class="t">clientes a contactar</div><div class="d">${delta === null ? "" : `<span class="${delta >= 0 ? "sube" : "baja"}">${delta >= 0 ? "▲" : "▼"} ${miles(Math.abs(delta))}</span> vs. ${nombreMes(anterior.mes).toLowerCase()}`}</div></div>
@@ -422,13 +441,20 @@ function vistaAlternativo(lista) {
   ], base(280, { yaxis: { range: [-techo, techo], zeroline: true, zerolinecolor: C.tinta, ticksuffix: " M" }, layout: {
       xaxis: { type: "category", showgrid: false, linecolor: "rgba(0,0,0,0)", ticks: "" },
       shapes: acumulada ? [] : [{ type: "rect", xref: "paper", x0: 0, x1: 1, y0: -ruido, y1: ruido, fillcolor: "#e9edf1", line: { width: 0 }, layer: "below" }] } }));
-  $("lectura-alternativo").innerHTML = (alt.descripcion ? `<p>${alt.descripcion}</p>` : "") + (acumulada ? "<p>Suma de las diferencias hasta cada mes.</p>"
+  const descripcion = (MESES[estado.i].descripciones || {})[alt.modelo] || alt.descripcion;
+  $("lectura-alternativo").innerHTML = (descripcion ? `<p>${descripcion}</p>` : "") + (acumulada ? "<p>Suma de las diferencias hasta cada mes.</p>"
     : `<p>La franja marca lo que varían dos modelos equivalentes de un mes a otro (± ${millones(DATOS.ruido)}).</p>`);
 }
 
 // ---------- Modelo ----------
 function vistaModelo() {
   const m = MESES[estado.i], lista = medidos(), metrica = estado["metrica-modelo"], ultimo = lista[lista.length - 1];
+  const ficha = estado["sub-modelo"] === "ficha";
+  $("seccion-ficha").hidden = !ficha; $("secciones-desempeno").hidden = ficha;
+  $("ficha-cabecera").innerHTML = "<tr><th></th>" + EST.map(e => `<th data-modelo="${e.modelo}">${e.nombre_rol}<small>${e.nombre}</small></th>`).join("") + "</tr>";
+  $("ficha-cuerpo").innerHTML = (DATOS.filas_de_la_ficha || []).map((fila, k) =>
+    `<tr><td>${fila}</td>${EST.map(e => `<td>${((m.ficha || {})[e.modelo] || [])[k] ?? ""}</td>`).join("")}</tr>`).join("");
+  if (ficha) return;
   $("bloque-modelo").hidden = !ultimo;
   if (!ultimo) $("conclusion-modelo").textContent = "Todavía no hay meses medidos.";
   else if (metrica === "curva") graficoCurva(ultimo);
@@ -481,7 +507,9 @@ const SERIES_MODELO = {
     lectura: "<p>Precisión de los envíos dividida por la tasa de bajas del mes, en el corte de cada estrategia. 1× es contactar al azar.</p>",
     hover: "%{y:.1f}×", yaxis: { rangemode: "tozero", ticksuffix: "×" }, referencia: 1 },
   calibracion: { titulo: "Bajas esperadas sobre reales", conclusion: "Cuánto se acerca la probabilidad informada a las bajas que hubo.",
-    lectura: "<p>1× es una probabilidad bien calibrada. Los envíos no dependen de ella: salen del orden.</p>", hover: "%{y:.2f}×",
+    lectura: "<p>El modelo le asigna a cada cliente una probabilidad de irse. Sumándolas se obtienen las bajas que esperaba para el mes, y el gráfico las divide por las bajas que hubo.</p>"
+      + "<p>1× es una probabilidad bien calibrada: esperaba tantas bajas como hubo. 2× es que esperaba el doble.</p>"
+      + "<p>A quién contactar no depende de esta escala: sale del orden de los clientes, no del valor de la probabilidad.</p>", hover: "%{y:.2f}×",
     yaxis: { rangemode: "tozero", ticksuffix: "×" }, referencia: 1 },
 };
 function graficoSerie(lista, metrica) {
@@ -592,13 +620,13 @@ function menu() {
     return `<li><button data-mes="${i}" aria-current="${i === estado.i}"><span>${etiqueta(m.mes)}${marca}</span><small>${nota}</small></button></li>`;
   }).join("");
   const diag = MESES[estado.i].diagnostico.clase;
-  $("lista-vistas").innerHTML = [["negocio", "Negocio"], ["modelo", "Modelo"], ["avisos", "Avisos"]].map(([v, n]) =>
+  $("lista-vistas").innerHTML = [["negocio", "Comercial"], ["modelo", "Modelo"], ["avisos", "Avisos"]].map(([v, n]) =>
     `<li><button data-vista="${v}" aria-current="${v === estado.vista}"><span>${n}</span>${v === "avisos" ? `<small>${diag}</small>` : ""}</button></li>`).join("");
-  $("selector-alternativo").innerHTML = ALTERNATIVOS.map(a => `<button data-valor="${a.clave}" aria-pressed="${a.clave === estado.alternativo}">${a.nombre}</button>`).join("");
+  $("selector-alternativo").innerHTML = ALTERNATIVOS.map(a => `<button data-valor="${a.clave}" data-modelo="${a.modelo}" aria-pressed="${a.clave === estado.alternativo}">${a.nombre}</button>`).join("");
 }
 function actualizar() {
   menu();
-  $("ruta").textContent = "Churn / " + { negocio: "Negocio", modelo: "Modelo", avisos: "Avisos" }[estado.vista];
+  $("ruta").textContent = "Churn / " + { negocio: "Comercial", modelo: "Modelo", avisos: "Avisos" }[estado.vista];
   $("titulo").textContent = `${nombreMes(MESES[estado.i].mes)} ${Math.floor(MESES[estado.i].mes / 100)}`;
   document.querySelectorAll(".vista").forEach(v => v.hidden = v.id !== estado.vista);
   ({ negocio: vistaNegocio, modelo: vistaModelo, avisos: vistaAvisos })[estado.vista]();
@@ -621,6 +649,21 @@ $("drift-criticas").onchange = graficoDrift;
 $("variable-distribucion").onchange = ev => { estado.variable = ev.target.value; vistaDistribucion(); };
 $("buscar-importancia").oninput = tablaImportancia;
 $("filtro-importancia").onchange = tablaImportancia;
+// Descripción flotante de un modelo: al pasar el mouse o tocar su nombre
+const flotante = $("flotante");
+function mostrarFlotante(elemento) {
+  const e = EST.find(x => x.modelo === elemento.dataset.modelo), texto = (MESES[estado.i].descripciones || {})[elemento.dataset.modelo];
+  if (!e || !texto) return;
+  flotante.innerHTML = `<b>${e.nombre_rol}</b>${texto}`;
+  flotante.hidden = false;
+  const r = elemento.getBoundingClientRect();
+  flotante.style.left = Math.max(8, Math.min(r.left, window.innerWidth - flotante.offsetWidth - 8)) + "px";
+  flotante.style.top = (r.bottom + 8 + flotante.offsetHeight > window.innerHeight ? r.top - flotante.offsetHeight - 8 : r.bottom + 8) + "px";
+}
+document.addEventListener("mouseover", ev => { const el = ev.target.closest("[data-modelo]"); if (el) mostrarFlotante(el); });
+document.addEventListener("mouseout", ev => { if (ev.target.closest("[data-modelo]")) flotante.hidden = true; });
+document.addEventListener("click", ev => { const el = ev.target.closest("[data-modelo]"); if (el) mostrarFlotante(el); else flotante.hidden = true; });
+window.addEventListener("scroll", () => { flotante.hidden = true; }, true);
 document.fonts.ready.then(actualizar);
 </script>
 </body>

@@ -23,7 +23,7 @@ from pipeline.decision import decidir
 from pipeline.drift import medir_drift_contra_entrenamiento
 from pipeline.desempeno import estabilidad_del_score, medir
 from pipeline.entrenamiento import entrenar, leer_config, opciones_para_modelos
-from pipeline.features import calcular_features, features_vacias
+from pipeline.features import features_guardadas, features_vacias
 from pipeline.ingesta import MESES_PROCESADOS, ingestar
 from pipeline.reporte import agregar_metricas
 from pipeline.scoring import mes_conocido, puntuar
@@ -109,7 +109,7 @@ def correr_mes(ruta_csv, forzar=None):
     reloj.medir("clases", calcular_clases)
     # Las features del mes y del mes conocido (m-2), que se usa para calibrar, con las opciones que pidan los modelos
     modelos = sorted({e["modelo"] for e in config["estrategias"].values()})
-    features = reloj.medir("features", lambda: calcular_features([mes, mes_conocido(mes)],
+    features = reloj.medir("features", lambda: features_guardadas([mes, mes_conocido(mes)],
                                                                  **opciones_para_modelos(config, modelos)))
     # Features en NULL para todos los clientes, por una variable anulada o faltante en m, m-1 o m-2.
     # Las del mes se sacan del entrenamiento en los modelos con sacar_features_vacias.

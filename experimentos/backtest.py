@@ -24,7 +24,6 @@ con los meses en el nombre para no pisar los resultados de corridas anteriores.
 import argparse
 from pathlib import Path
 
-import numpy as np
 import pandas as pd
 
 from pipeline.calibracion import calibrar, corregir_nivel

@@ -11,8 +11,6 @@ import numpy as np
 from sklearn.isotonic import IsotonicRegression
 from sklearn.linear_model import LogisticRegression
 
-METODOS = ("grupos", "isotonica", "platt")
-
 
 def log_odds(score):
     acotado = np.clip(score, 1e-6, 1 - 1e-6)

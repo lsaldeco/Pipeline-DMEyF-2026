@@ -29,12 +29,12 @@ from plotly.offline import get_plotlyjs
 
 from pipeline.decision import CARPETA_DECISIONES
 from pipeline.desempeno import corrida_que_lo_mide
-from pipeline.entrenamiento import CARPETA_MODELOS, leer_config
-from pipeline.features import SUFIJOS_HISTORIA_CURADA
+from pipeline.entrenamiento import CARPETA_MODELOS, REGISTRO, leer_config, leer_hiperparametros, mes_de_periodo
+from pipeline.features import SUFIJOS_HISTORIA_CURADA, periodo
 from pipeline.ganancia import COSTO_ESTIMULO, GANANCIA_ACIERTO
 from pipeline.ingesta import mes_anterior
 from pipeline.reporte import CURVAS, METRICAS
-from pipeline.scoring import leer_clase
+from pipeline.scoring import MESES_HASTA_CONOCIDO, leer_clase
 from pipeline.validacion_datos import CARPETA_CALIDAD, CARPETA_HISTORIA, guardar, leer_forzados
 
 DASHBOARD = Path("reportes/dashboard.html")
@@ -52,7 +52,9 @@ FUENTES = Path("pipeline/fuentes")
 ARCHIVOS_DE_FUENTES = [("DM Sans", "DMSans.woff2", "400 700"), ("DM Mono", "DMMono-400.woff2", "400"),
                        ("DM Mono", "DMMono-500.woff2", "500"), ("Newsreader", "Newsreader.woff2", "400 500")]
 LIMITE_SEGUNDOS = 15 * 60
-# Diferencia mensual de ganancia entre dos modelos equivalentes, medida en 2019 (backtest del 3-dic)
+# Diferencia mensual de ganancia entre dos modelos equivalentes. Es un orden de magnitud estimado con 2019: en la
+# búsqueda de 201908, la ganancia de pruebas casi iguales varía con un desvío de 2 a 4 M, así que la diferencia
+# entre dos corridas parecidas ronda los 3 a 6 M por mes (auditoría del 3-dic). No usa meses de 2020
 RUIDO_MENSUAL = 6_000_000
 # Por debajo de esta proporción de clientes que siguen, el mes se revisa (umbral de aviso de la validación)
 PERMANENCIA_QUE_AVISA = 0.99
@@ -107,7 +109,8 @@ def tardo_demasiado(segundos):
 
 
 def motivo_de_tiempo(segundos):
-    return f"el mes tardó {int(segundos // 60)} minutos, más que el límite de 15"
+    return (f"el mes tardó más de {LIMITE_SEGUNDOS // 60} minutos en procesarse "
+            f"({int(segundos // 60)} min {int(round(segundos % 60))} s)")
 
 
 def motivo_forzado(forzado):
@@ -378,6 +381,126 @@ def lift(aciertos, envios, bajas, clientes):
     return (aciertos / envios) / (bajas / clientes)
 
 
+def leer_registro():
+    """{(modelo, mes a predecir): meses con que entrenó}, de la última vez que se entrenó cada uno."""
+    if not REGISTRO.exists():
+        return {}
+    registro = pd.read_csv(REGISTRO).drop_duplicates(["modelo", "mes_a_predecir"], keep="last")
+    return {(m, int(p)): [int(x) for x in str(s).split()]
+            for m, p, s in zip(registro["modelo"], registro["mes_a_predecir"], registro["meses_entrena"])}
+
+
+def con_coma(numero, decimales=2):
+    return f"{numero:.{decimales}f}".replace(".", ",")
+
+
+def nombres_de_meses(meses):
+    """[201912, 202001, 202002] -> "diciembre de 2019, enero y febrero de 2020"."""
+    por_anio = {}
+    for mes in meses:
+        por_anio.setdefault(mes // 100, []).append(NOMBRES_DE_MES[mes % 100 - 1])
+    return ", ".join(f"{enumerar(nombres)} de {anio}" for anio, nombres in por_anio.items())
+
+
+def proporcion_en_palabras(proporcion):
+    if proporcion >= 0.8:
+        return "casi todas"
+    if proporcion >= 0.65:
+        return "tres cuartos"
+    return "la mitad" if proporcion >= 0.4 else "menos de la mitad"
+
+
+def describir_modelo_base(nombre, ajustes, mes, registro, principal):
+    """Clases y pesos, ventana de entrenamiento del mes y, si no es el principal, en qué difiere de él."""
+    params, pesos, arboles, _ = leer_hiperparametros(ajustes["hiperparametros"])
+    clases = ["BAJA+2 con peso 1"] + [f"{clase} con peso {con_coma(peso)}" for clase, peso in sorted(pesos.items())]
+    texto = enumerar(clases) + ("." if "BAJA+3" in pesos else "; las BAJA+3 cuentan como clientes que siguen.")
+    desde, hasta = ajustes["meses_atras_desde"], ajustes["meses_atras_hasta"]
+    teoricos = [mes_de_periodo(periodo(mes) - atras) for atras in range(desde, hasta - 1, -1)]
+    reales = registro.get((nombre, mes), teoricos)
+    salteados = [m for m in teoricos if m not in reales]
+    texto += f" Ventana de {hasta} a {desde} meses atrás ({nombres_de_meses(reales)}"
+    texto += (f"; se salteó {nombres_de_meses(salteados)} por variables críticas en cero)." if salteados else ").")
+    if principal is None:
+        return texto
+    params_p, _, arboles_p, _ = principal
+    diferencias = []
+    if arboles != arboles_p:
+        diferencias.append(f"usa {arboles} árboles en lugar de {arboles_p}")
+    if proporcion_en_palabras(params["feature_fraction"]) != proporcion_en_palabras(params_p["feature_fraction"]):
+        diferencias.append(f"cada árbol mira {proporcion_en_palabras(params['feature_fraction'])} de las variables en lugar de "
+                           f"{proporcion_en_palabras(params_p['feature_fraction'])}")
+    if params["min_data_in_leaf"] != params_p["min_data_in_leaf"]:
+        diferencias.append(f"pide al menos {params['min_data_in_leaf']} clientes por hoja en lugar de {params_p['min_data_in_leaf']}")
+    if params.get("max_bin") != params_p.get("max_bin"):
+        diferencias.append(f"distingue {'más' if params['max_bin'] > params_p['max_bin'] else 'menos'} valores dentro de cada variable")
+    return texto + (f" Frente al principal: {enumerar(diferencias)}." if diferencias else "")
+
+
+def meses_cortos(meses):
+    """[201912, 202001, 202002] -> "dic 2019, ene y feb 2020"."""
+    por_anio = {}
+    for mes in meses:
+        por_anio.setdefault(mes // 100, []).append(NOMBRES_DE_MES[mes % 100 - 1][:3])
+    return ", ".join(f"{enumerar(nombres)} {anio}" for anio, nombres in por_anio.items())
+
+
+# Filas de la ficha comparativa de los modelos, en orden
+FILAS_DE_LA_FICHA = ["Clases y pesos", "Ventana de entrenamiento", "Árboles", "Velocidad de aprendizaje", "Hojas por árbol",
+                     "Clientes mínimos por hoja", "Variables que mira cada árbol", "Valores que distingue por variable",
+                     "Clientes que siguen en la muestra", "Semillas", "Reordenamiento del corte"]
+
+
+def ficha_de_modelos(config, estrategias, mes, registro):
+    """{modelo: [valor de cada fila de FILAS_DE_LA_FICHA]} para el mes. Un modelo reordenado muestra los datos de
+    su modelo base y, en la última fila, la franja y los meses de la segunda etapa."""
+    ficha = {}
+    for e in estrategias:
+        ajustes = config["modelos"][e["modelo"]]
+        base = ajustes.get("segunda_etapa_de", e["modelo"])
+        ajustes_base = config["modelos"][base]
+        params, pesos, arboles, _ = leer_hiperparametros(ajustes_base["hiperparametros"])
+        clases = " · ".join(["BAJA+2: 1"] + [f"{clase}: {con_coma(peso)}" for clase, peso in sorted(pesos.items())])
+        if "BAJA+3" not in pesos:
+            clases += " · BAJA+3: como si siguiera"
+        desde, hasta = ajustes_base["meses_atras_desde"], ajustes_base["meses_atras_hasta"]
+        teoricos = [mes_de_periodo(periodo(mes) - atras) for atras in range(desde, hasta - 1, -1)]
+        reales = registro.get((base, mes), teoricos)
+        if "segunda_etapa_de" in ajustes:
+            menor, mayor = (100 * f for f in ajustes["franja"])
+            conocidos = [mes_de_periodo(periodo(mes) - atras) for atras in (MESES_HASTA_CONOCIDO + 1, MESES_HASTA_CONOCIDO)]
+            reordena = (f"Del {con_coma(menor, 1)}% al {con_coma(mayor, 0)}% del total de clientes, con "
+                        f"{meses_cortos(conocidos)} ({ajustes.get('semillas', 1)} semillas)")
+        else:
+            reordena = "No"
+        ficha[e["modelo"]] = [
+            clases, f"{hasta} a {desde} meses atrás ({meses_cortos(reales)})", f"{arboles:,}".replace(",", "."),
+            con_coma(params["learning_rate"], 3), str(params["num_leaves"]), str(params["min_data_in_leaf"]),
+            f"{round(100 * params['feature_fraction'])}%", str(params.get("max_bin", 255)),
+            f"{round(100 * ajustes_base['muestra_continua'])}%", str(ajustes_base.get("semillas", 1)), reordena]
+    return ficha
+
+
+def describir_modelos(config, estrategias, mes, registro):
+    """{modelo: descripción breve para el mes}: la de la vista Modelo y la del alternativo en la vista Comercial."""
+    principal = config["modelos"][estrategias[0]["modelo"]]
+    hiper_principal = leer_hiperparametros(principal["hiperparametros"])
+    textos = {}
+    for e in estrategias:
+        ajustes = config["modelos"][e["modelo"]]
+        if "segunda_etapa_de" in ajustes:
+            menor, mayor = (100 * f for f in ajustes["franja"])
+            conocidos = [mes_de_periodo(periodo(mes) - atras) for atras in (MESES_HASTA_CONOCIDO + 1, MESES_HASTA_CONOCIDO)]
+            textos[e["modelo"]] = (
+                "Un segundo modelo parte de las predicciones de su modelo base y reordena a los clientes que quedaron "
+                f"cerca del límite de contacto (entre el {con_coma(menor, 1)}% y el {con_coma(mayor, 0)}% del total de clientes). "
+                f"Se entrena con los dos últimos meses conocidos ({nombres_de_meses(conocidos)}).")
+        else:
+            textos[e["modelo"]] = describir_modelo_base(e["modelo"], ajustes, mes, registro,
+                                                        None if e["rol"] == "actual" else hiper_principal)
+    return textos
+
+
 def describir_estrategias(config):
     """Clave, nombres, descripción, modelo y rol de cada estrategia; la campeona primero. `nombre` es el técnico
     (vista Modelo); `nombre_negocio` y `descripcion`, los de la vista Negocio. Si faltan, se usa el técnico."""
@@ -390,6 +513,7 @@ def describir_estrategias(config):
         nombre = ajustes.get("nombre", modelo)
         estrategias.append({"clave": e, "modelo": modelo, "nombre": nombre,
                             "nombre_negocio": ajustes.get("nombre_negocio", nombre),
+                            "nombre_rol": ajustes.get("nombre_rol", nombre),
                             "descripcion": ajustes.get("descripcion", ""),
                             "rol": "actual" if e == campeona else "alternativo"})
     return estrategias
@@ -449,12 +573,15 @@ def armar_datos():
     perfiles = config.get("perfiles")
     forzados = leer_forzados()
     meses = [datos_del_mes(tabla, m, estrategias, set(criticas), curvas, perfiles, forzados) for m in procesados]
+    registro = leer_registro()
     for i, m in enumerate(meses):
         m["resumen"] = resumen(meses, i, estrategias[0]["clave"])
+        m["descripciones"] = describir_modelos(config, estrategias, m["mes"], registro)
+        m["ficha"] = ficha_de_modelos(config, estrategias, m["mes"], registro)
     return {
         "estrategias": estrategias, "criticas": criticas, "ruido": RUIDO_MENSUAL, "limite_segundos": LIMITE_SEGUNDOS,
         "ganancia_acierto": GANANCIA_ACIERTO, "costo_estimulo": COSTO_ESTIMULO,
-        "regla": config["cambio_de_campeona"], "meses": meses,
+        "regla": config["cambio_de_campeona"], "meses": meses, "filas_de_la_ficha": FILAS_DE_LA_FICHA,
         "drift": {"meses": procesados, **drift},
         "drift_entrenamiento": {"meses": procesados, **drift_entrenamiento},
         # Las variables de los dos mapas, sin repetir, en el orden en que aparecen

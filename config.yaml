@@ -25,6 +25,8 @@ modelos:
   ponderado:
     # Nombre que muestra el dashboard en la vista Modelo; en la vista Negocio, nombre_negocio y descripcion
     nombre: Ponderado
+    # Papel del modelo en la vista Modelo del dashboard
+    nombre_rol: Principal
     nombre_negocio: Modelo actual
     descripcion: Aprende de los clientes que se fueron en los últimos meses conocidos.
     # Mejor prueba de la búsqueda (experimentos/optimizar.py): hiperparámetros, pesos de
@@ -189,7 +191,8 @@ modelos:
   # Su probabilidad se calibra con el score que guardó el pipeline para m-2, de un modelo que no vio ese mes
   sin_baja3_reciente:
     nombre: Sin BAJA+3 reciente
-    nombre_negocio: Con datos más recientes
+    nombre_rol: Competidor
+    nombre_negocio: Con datos más recientes (competidor)
     descripcion: Aprende de un mes más cercano al que se predice, a cambio de no esperar a ver quién se fue más tarde.
     hiperparametros: experimentos/resultados/optimizacion_sin_baja3_reciente.json
     clase: clase_ternaria
@@ -226,6 +229,7 @@ modelos:
   # -3,3 M contra el ponderado; queda como estrategia para seguir en 2020, sin reemplazar al campeón
   ponderado_reordenado:
     nombre: Ponderado reordenado
+    nombre_rol: Principal reordenado
     nombre_negocio: Actual con revisión del corte
     descripcion: El modelo actual, y un segundo modelo que vuelve a ordenar a los clientes que quedaron cerca del límite de contacto.
     segunda_etapa_de: ponderado
@@ -266,6 +270,7 @@ modelos:
   # curada: mientras esta estrategia exista, historia_curada tiene que seguir en este archivo
   sin_baja3_reciente_reordenado:
     nombre: Sin BAJA+3 reciente reordenado
+    nombre_rol: Competidor reordenado
     nombre_negocio: Datos más recientes con revisión del corte
     descripcion: El de datos más recientes, y un segundo modelo que vuelve a ordenar a los clientes que quedaron cerca del límite de contacto.
     segunda_etapa_de: sin_baja3_reciente

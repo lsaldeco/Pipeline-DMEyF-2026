@@ -12,7 +12,11 @@ del calendario, la edad y la antigüedad, que crecen solas.
 Con comportamiento=True (modelos con `comportamiento: true`) suma variables del comportamiento del cliente contra su
 propio pasado: productos que no tiene y productos que cerró, dinero que entra y que sale, y meses desde el máximo.
 features_vacias lista las que vienen en NULL para todos los clientes de un mes.
+features_guardadas devuelve lo mismo que calcular_features, pero guarda cada mes en datos/features/ y lo reusa
+mientras no cambie nada de lo que lo define. La usan correr_mes.py, el entrenamiento y la segunda etapa.
 """
+import hashlib
+import json
 import sys
 from pathlib import Path
 
@@ -20,13 +24,15 @@ import duckdb
 import pandas as pd
 import yaml
 
-from pipeline.validacion_datos import CARPETA_HISTORIA, ESQUEMA, leer_esquema
+from pipeline.validacion_datos import CARPETA_HISTORIA, ESQUEMA, guardar, leer_esquema
 
 # Fechas de cierre de las tarjetas: cambian con el calendario y no dicen nada del cliente
 EXCLUIDAS = ["Visa_fultimo_cierre", "Master_fultimo_cierre"]
 MESES_DE_HISTORIA = 3      # la tendencia usa el mes y los 3 anteriores
 TARJETAS = ["msaldototal", "mconsumototal", "mlimitecompra", "mpagado"]
 CONFIG = Path("config.yaml")
+# Features ya calculadas, un archivo por mes (features_guardadas)
+CARPETA_FEATURES = Path("datos/features")
 # Sufijos de las features de la historia curada: entrenamiento.py las saca de los modelos que no las usan
 SUFIJOS_HISTORIA_CURADA = ("_razon_promedio3", "_razon_maximo4", "_razon_historia", "_maximo6", "_rango6")
 # Fechas que vienen en días contados desde la foto: para un cliente que no cambió nada, su delta contra el mes
@@ -146,6 +152,68 @@ def calcular_features(meses, carpeta_historia=CARPETA_HISTORIA, ruta_esquema=ESQ
         features = features.merge(comportamiento_del_cliente(meses, carpeta_historia),
                                   on=["numero_de_cliente", "foto_mes"], how="left")
     return features
+
+
+def etiqueta_de_opciones(opciones):
+    """Nombre de la carpeta de datos/features/ para una combinación de opciones: base, comportamiento, etc."""
+    return "_".join(k for k, v in sorted(opciones.items()) if v) or "base"
+
+
+def huella_de_features(mes, carpeta_historia, ruta_esquema, opciones):
+    """Todo lo que define las features de `mes`: el código de este archivo, el esquema, la lista de historia_curada
+    de config.yaml, las opciones y los archivos de historia de `mes` y de los meses anteriores (la historia curada usa
+    toda la historia). Si cambia cualquiera de esas cosas, cambia la huella y el mes se vuelve a calcular."""
+    historia = sorted((r.name, r.stat().st_size, r.stat().st_mtime_ns)
+                      for r in Path(carpeta_historia).glob("*.parquet") if r.stem.isdigit() and int(r.stem) <= mes)
+    partes = {"codigo": hashlib.sha256(Path(__file__).read_bytes()).hexdigest(),
+              "esquema": hashlib.sha256(Path(ruta_esquema).read_bytes()).hexdigest(),
+              "historia_curada": variables_de_historia_curada(), "opciones": opciones, "historia": historia}
+    return hashlib.sha256(json.dumps(partes, sort_keys=True).encode("utf-8")).hexdigest()
+
+
+def leer_guardadas(mes, huella, carpeta):
+    """Las features guardadas de `mes` si su huella coincide; None si no están, no coinciden o no se pueden leer."""
+    ruta, ruta_huella = carpeta / f"{mes}.parquet", carpeta / f"{mes}.huella.txt"
+    try:
+        if ruta.exists() and ruta_huella.exists() and ruta_huella.read_text(encoding="utf-8").strip() == huella:
+            return pd.read_parquet(ruta)
+    except Exception as error:
+        print(f"ATENCIÓN: no se pudieron leer las features guardadas de {mes} ({error}); se calculan", flush=True)
+    return None
+
+
+def escribir_guardadas(tabla, mes, huella, carpeta):
+    """Guarda las features de `mes` y después su huella. Si falla, avisa y sigue: la próxima vez se calculan."""
+    try:
+        guardar(lambda ruta: tabla.to_parquet(ruta, index=False), carpeta / f"{mes}.parquet")
+        guardar(lambda ruta: ruta.write_text(huella, encoding="utf-8"), carpeta / f"{mes}.huella.txt")
+    except Exception as error:
+        print(f"ATENCIÓN: no se pudieron guardar las features de {mes} ({error})", flush=True)
+
+
+def features_guardadas(meses, carpeta_historia=CARPETA_HISTORIA, ruta_esquema=ESQUEMA, historia_completa=False,
+                       comportamiento=False, carpeta=CARPETA_FEATURES):
+    """Lo mismo que calcular_features, pero guarda las features de cada mes en datos/features/ y las reusa mientras
+    su huella no cambie, en lugar de recalcularlas cada vez. Las de un mes no dependen de los otros meses pedidos, así
+    que calcularlas juntas o de a una da lo mismo. Si leer o guardar falla, se calculan como siempre."""
+    opciones = {"historia_completa": historia_completa, "comportamiento": comportamiento}
+    carpeta = Path(carpeta) / etiqueta_de_opciones(opciones)
+    partes, faltan = {}, {}
+    for mes in sorted(set(meses)):
+        huella = huella_de_features(mes, carpeta_historia, ruta_esquema, opciones)
+        guardadas = leer_guardadas(mes, huella, carpeta)
+        if guardadas is None:
+            faltan[mes] = huella
+        else:
+            partes[mes] = guardadas
+    if faltan:
+        calculadas = calcular_features(list(faltan), carpeta_historia, ruta_esquema, **opciones)
+        for mes, huella in faltan.items():
+            del_mes = calculadas[calculadas["foto_mes"] == mes].reset_index(drop=True)
+            partes[mes] = del_mes
+            if len(del_mes):
+                escribir_guardadas(del_mes, mes, huella, carpeta)
+    return pd.concat([partes[m] for m in sorted(partes)], ignore_index=True)
 
 
 def suma_de(componentes):
@@ -273,8 +341,11 @@ def features_vacias(features, mes):
 
 if __name__ == "__main__":
     if len(sys.argv) < 2:
-        sys.exit("Uso: python -m pipeline.features <yyyymm> [<yyyymm> ...]")
-    tabla = calcular_features([int(m) for m in sys.argv[1:]])
+        sys.exit("Uso: python -m pipeline.features [--guardar] <yyyymm> [<yyyymm> ...]")
+    # Con --guardar, calcula y guarda en datos/features/ los meses que falten (por ejemplo, antes de la clase)
+    guardar_meses = sys.argv[1] == "--guardar"
+    meses_pedidos = [int(m) for m in sys.argv[2 if guardar_meses else 1:]]
+    tabla = features_guardadas(meses_pedidos) if guardar_meses else calcular_features(meses_pedidos)
     columnas = [c for c in tabla.columns if c not in ("numero_de_cliente", "foto_mes")]
     print(f"{len(tabla)} filas, {len(columnas)} features")
     print(tabla.groupby("foto_mes").size().to_string())
